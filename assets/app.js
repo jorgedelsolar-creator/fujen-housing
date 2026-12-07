@@ -721,7 +721,7 @@ route(/^\/admin$/, async () => {
       <div class="card"><h3>Listings by status</h3>${bars(['approved', 'pending', 'rejected', 'archived'].map(s => [s[0].toUpperCase() + s.slice(1), ls.filter(l => l.status === s).length]))}</div>
       <div class="card"><h3>Viewing requests by status</h3>${bars(['pending', 'accepted', 'completed', 'declined', 'cancelled'].map(s => [s[0].toUpperCase() + s.slice(1), vst[s] || 0]))}</div>
       <div class="card"><h3>Average rent by type <span class="small muted">(live)</span></h3>${bars(byType, ntd)}<p class="small muted" style="margin:6px 0 0">Overall average: <b>${ntd(avg)}</b> / month</p></div>
-      <div class="card"><h3>Most viewed listings</h3>${bars([...live].sort((a, b) => b.views - a.views).slice(0, 5).map(l => [l.title.slice(0, 16) + '…', l.views]))}</div>
+      <div class="card"><h3>Most viewed listings</h3>${bars([...live].sort((a, b) => b.views - a.views).slice(0, 5).map(l => [l.title, l.views]))}</div>
     </div>
     <div class="card" style="margin-top:20px"><div class="row between"><h3>Recent activity</h3><a class="small" href="#/admin/activity">Full log →</a></div>
       ${log.map(a => `<div class="row" style="padding:9px 0;border-top:1px solid var(--line-2);flex-wrap:nowrap"><span class="chip gray">${esc(a.action)}</span><span class="small grow">${esc(a.actor_name || 'System')} · ${esc(a.target || '')} ${a.details ? '· <span class="muted">' + esc(a.details) + '</span>' : ''}</span><span class="tiny muted">${ago(a.created_at)}</span></div>`).join('') || '<p class="muted small">No activity yet.</p>'}</div>
