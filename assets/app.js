@@ -371,7 +371,7 @@ route(/^\/login$/, async (m, q) => {
     <form id="lf"><label>Email</label><input name="email" type="email" required autocomplete="email">
     <label>Password</label><input name="pw" type="password" required autocomplete="current-password">
     <div class="err" id="lErr"></div><button class="btn block lg" style="margin-top:16px">Log in</button></form>
-    <p class="small muted" style="margin-top:12px">No account? <a href="#/register">Sign up</a> · <a href="#" id="forgot">Forgot password?</a></p>
+    <p class="small muted" style="margin-top:12px">No account? <a href="#/register">Sign up</a></p>
     <div class="divider">DEMO ACCOUNTS FOR EVALUATORS</div>
     <div class="demo-accounts">${DEMO.map(d => `<button type="button" data-demo="${d.email}"><span style="font-size:22px">${d.ico}</span><span><b>${d.name}</b><small>${d.desc}</small><small>${d.email}</small></span></button>`).join('')}</div>
     <p class="tiny muted" style="margin-top:8px">Password for all demo accounts: <code>${DEMO_PASS}</code></p>`, 'Your home near campus is waiting.', 'Verified listings, live viewing status and a housing office that has your back.');
@@ -386,7 +386,6 @@ route(/^\/login$/, async (m, q) => {
   };
   $('#lf').onsubmit = e => { e.preventDefault(); doLogin(e.target.email.value.trim(), e.target.pw.value); };
   $$('[data-demo]').forEach(b => b.onclick = () => { $('#lf').email.value = b.dataset.demo; $('#lf').pw.value = DEMO_PASS; doLogin(b.dataset.demo, DEMO_PASS); });
-  $('#forgot').onclick = async e => { e.preventDefault(); const em = $('#lf').email.value.trim(); if (!em) return $('#lErr').textContent = 'Type your email first.'; const { error } = await sb.auth.resetPasswordForEmail(em, { redirectTo: location.origin + '/#/account' }); toast(error ? errMsg(error) : 'If the email exists, a reset link was sent.', error ? 'bad' : 'ok'); };
 });
 function homeFor() { return { student: '#/search', landlord: '#/landlord', admin: '#/admin' }[role()] || '#/'; }
 
@@ -421,10 +420,11 @@ route(/^\/register$/, async (m, q) => {
     if (v.pw.length < 8) return err.textContent = 'Password must have at least 8 characters.';
     if (v.pw !== v.pw2) return err.textContent = 'Passwords do not match.';
     const btn = f.querySelector('button.btn'); btn.disabled = true;
-    const { data, error } = await sb.auth.signUp({ email: v.email, password: v.pw, options: { data: { full_name: v.name, role: v.role, phone: f.phone.value.trim() || null, nationality: f.nat.value.trim() || null }, emailRedirectTo: location.origin + '/#/login' } });
+    const { error } = await sb.rpc('register_user', { p_email: v.email, p_password: v.pw, p_full_name: v.name, p_role: v.role, p_phone: f.phone.value.trim() || null, p_nationality: f.nat.value.trim() || null });
+    if (error) { btn.disabled = false; return err.textContent = errMsg(error); }
+    const { error: e2 } = await sb.auth.signInWithPassword({ email: v.email, password: v.pw });
     btn.disabled = false;
-    if (error) return err.textContent = /already/i.test(error.message) ? 'This email is already registered. Try logging in.' : error.message;
-    if (!data.session) { app.innerHTML = `<div class="wrap"><div class="card" style="max-width:520px;margin:60px auto;text-align:center"><div style="font-size:44px">📬</div><h2>Check your inbox</h2><p class="muted">We sent a confirmation link to <b>${esc(v.email)}</b>. Click it, then log in.</p><a class="btn" href="#/login">Go to log in</a></div></div>`; return; }
+    if (e2) return err.textContent = 'Account created, but automatic login failed: ' + e2.message;
     await loadProfile(); await loadNotifs();
     toast('Account created. Welcome!', 'ok'); location.hash = v.role === 'landlord' ? '#/landlord' : '#/search';
   };
