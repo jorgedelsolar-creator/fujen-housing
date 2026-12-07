@@ -31,7 +31,10 @@ header.top{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.88);bac
 header.top .wrap{display:flex;align-items:center;gap:18px;height:66px}
 .logo{display:flex;align-items:center;gap:10px;font-weight:800;color:var(--ink);font-size:1.08rem;white-space:nowrap}
 .logo:hover{text-decoration:none}
-.logo .mark{width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,var(--brand),var(--brand-2));display:grid;place-items:center;color:#fff;box-shadow:0 4px 12px rgba(15,118,110,.3)}
+.logo .mark{width:42px;height:42px;display:grid;place-items:center;border-radius:14px;box-shadow:0 6px 16px rgba(15,118,110,.28);transition:transform .2s}
+.logo .mark svg{width:42px;height:42px;display:block}
+.logo:hover .mark{transform:rotate(-6deg) scale(1.05)}
+.logo>span:last-child{font-size:1.12rem;letter-spacing:-.01em}
 .logo small{display:block;font-size:11px;font-weight:600;color:var(--mut);letter-spacing:.02em}
 nav.main{display:flex;gap:4px;margin-left:8px}
 nav.main a{color:var(--ink-2);padding:8px 12px;border-radius:999px;font-weight:600;font-size:14px}

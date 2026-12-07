@@ -128,7 +128,7 @@ async function render() {
   for (const r of routes) {
     const m = path.match(r.re);
     if (!m) continue;
-    if (r.guard && !r.guard.includes(role())) { app.innerHTML = denied(r.guard); window.scrollTo(0, 0); return; }
+    if (r.guard && !r.guard.includes(role())) { if (!S.profile) { location.replace('#/login?next=' + encodeURIComponent(location.hash)); return; } app.innerHTML = denied(r.guard); window.scrollTo(0, 0); return; }
     app.innerHTML = '<div class="loader"><div class="spin"></div></div>';
     try { await r.fn(m, q); } catch (e) { console.error(e); app.innerHTML = `<div class="wrap"><div class="card" style="margin:40px 0"><h3>Something went wrong</h3><p class="muted">${esc(errMsg(e))}</p><a class="btn" href="#/">Go home</a></div></div>`; }
     if (!location.hash.includes('#', 1)) window.scrollTo(0, 0);
@@ -367,7 +367,7 @@ route(/^\/login$/, async (m, q) => {
   const next = q.get('next');
   if (S.profile) { location.hash = next || homeFor(); return; }
   app.innerHTML = authShell(`
-    <h2>Welcome back</h2><p class="muted">Log in to manage your viewings, listings or the back office.</p>
+    ${next && next.startsWith('#/admin') ? '<div class="chip brand" style="margin-bottom:10px">🛡️ Back office</div><h2>Back office login</h2><p class="muted">Housing office staff only. Log in with an admin account.</p>' : '<h2>Welcome back</h2><p class="muted">Log in to manage your viewings, listings or the back office.</p>'}
     <form id="lf"><label>Email</label><input name="email" type="email" required autocomplete="email">
     <label>Password</label><input name="pw" type="password" required autocomplete="current-password">
     <div class="err" id="lErr"></div><button class="btn block lg" style="margin-top:16px">Log in</button></form>
