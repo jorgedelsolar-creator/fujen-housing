@@ -11,8 +11,10 @@ const DEMO_PASS = 'FuJen2026!';
 const DEMO = [
   { role: 'student', email: 'student@fujenhousing.demo', name: 'Ana García', desc: 'Student · search, save, request viewings', ico: '🎓' },
   { role: 'landlord', email: 'landlord@fujenhousing.demo', name: 'Lin Mei-Hua', desc: 'Landlord · publish listings, answer requests', ico: '🏠' },
-  { role: 'admin', email: 'admin@fujenhousing.demo', name: 'Housing Office Admin', desc: 'Admin · back office, moderation, users', ico: '🛡️' },
+  { role: 'admin', email: 'admin@fujenhousing.demo', name: 'Housing Office Admin', desc: 'Administrator · back office for Xinzhuang & Taishan', ico: '🛡️' },
 ];
+const ADMINS = ['admin', 'super_admin'];
+const ROLE_NAMES = { visitor: 'Visitor', student: 'Student', landlord: 'Landlord', applicant: 'Admin applicant', admin: 'Administrator', super_admin: 'Super Admin' };
 const TYPES = { room: 'Private room', shared: 'Shared flat', studio: 'Studio', apartment: 'Apartment' };
 const AMENITIES = ['Wi-Fi','Air conditioning','Washing machine','Private bathroom','Kitchenette','Full kitchen','Shared kitchen','Elevator','Balcony','Desk','Fridge','Security system','Scooter parking','Rooftop','Laundry room','Gym','Cleaning service','Bedding included'];
 const DISTRICTS = ['Xinzhuang','Taishan','Sanchong','Banqiao','Wugu','Luzhou','Shulin'];
@@ -20,6 +22,32 @@ const VSTATUS = { pending: 'warn', accepted: 'ok', declined: 'bad', cancelled: '
 const LSTATUS = { pending: 'warn', approved: 'ok', rejected: 'bad', archived: 'gray' };
 
 const S = { session: null, profile: null, favs: new Set(), notifs: [], maps: [] };
+
+/* ---------- EN / 中文 interface ----------
+   UI text is translated from the dictionary in assets/i18n.js; listing content comes from the
+   synchronized database columns title/title_zh and description/description_zh (edited in the same form). */
+let LANG = localStorage.getItem('fjh_lang') === 'zh' ? 'zh' : 'en';
+document.documentElement.lang = LANG === 'zh' ? 'zh-Hant' : 'en';
+function trText(t) {
+  const k = t.trim().replace(/\s+/g, ' '); if (!k || !/[A-Za-z]/.test(k)) return null;
+  const Z = window.FJH_ZH || { dict: {}, rx: [] };
+  let v = Z.dict[k];
+  if (v == null) for (const [re, f] of Z.rx) if (re.test(k)) { v = k.replace(re, f); break; }
+  if (v == null) return null;
+  const lead = t.match(/^\s*/)[0], trail = t.match(/\s*$/)[0];
+  return lead + v + trail;
+}
+function i18n(root) {
+  if (LANG !== 'zh' || !root) return;
+  if (root.nodeType === 3) { const v = trText(root.nodeValue); if (v != null) root.nodeValue = v; return; }
+  if (root.nodeType !== 1 || root.closest('[data-noi18n],script,style,code,textarea')) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => n.parentElement?.closest('[data-noi18n],script,style,code,textarea') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  const nodes = []; let n; while ((n = w.nextNode())) nodes.push(n);
+  nodes.forEach(x => { const v = trText(x.nodeValue); if (v != null && v !== x.nodeValue) x.nodeValue = v; });
+  [root, ...root.querySelectorAll('[placeholder],[aria-label],[title]')].forEach(el => ['placeholder', 'aria-label', 'title'].forEach(a => { const v = el.getAttribute(a); const t = v && trText(v); if (t) el.setAttribute(a, t); }));
+}
+new MutationObserver(ms => { if (LANG === 'zh') ms.forEach(m => m.addedNodes.forEach(i18n)); }).observe(document.body, { childList: true, subtree: true });
+function setLang(l) { localStorage.setItem('fjh_lang', l); location.reload(); }
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const app = $('#app');
@@ -35,9 +63,14 @@ const ago = d => { const s = (Date.now() - new Date(d)) / 1000; if (s < 60) retu
 const initials = n => (n || '?').split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase();
 const role = () => S.profile?.role || 'visitor';
 const isRole = (...r) => r.includes(role());
+const isStaff = () => isRole(...ADMINS);
+const isSuper = () => isRole('super_admin');
+const roleName = r => ROLE_NAMES[r] || r;
 const chip = (txt, cls = '') => `<span class="chip ${cls}">${esc(txt)}</span>`;
 const statusChip = (st, map) => `<span class="chip pill-status ${map[st] || ''}">${esc(st)}</span>`;
 const photo = (l, i = 0) => l.photos && l.photos[i] ? `<img src="${esc(l.photos[i])}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg',textContent:'🏠'}))">` : '<div class="noimg">🏠</div>';
+const lt = (l, k) => (LANG === 'zh' && l[k + '_zh']) || l[k];
+const gmaps = l => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(l.lat && l.lng ? `${l.lat},${l.lng}` : `${l.address}, ${l.district}, New Taipei City, Taiwan`);
 const haversine = (a, b, c, d) => { const R = 6371000, r = x => x * Math.PI / 180; const dl = r(c - a), dn = r(d - b); const h = Math.sin(dl / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(dn / 2) ** 2; return Math.round(2 * R * Math.asin(Math.sqrt(h))); };
 const localDT = d => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 16); };
 
@@ -212,21 +245,23 @@ function renderChrome() {
   const links = [['#/', 'Home'], ['#/search', 'Find a home']];
   if (r === 'student') links.push(['#/student/requests', 'My viewings'], ['#/student/saved', 'Saved']);
   if (r === 'landlord') links.push(['#/landlord', 'Landlord dashboard']);
-  if (r === 'admin') links.push(['#/admin', 'Back office']);
+  if (ADMINS.includes(r)) links.push(['#/admin', 'Back office']);
   links.push(['#/about', 'How it works']);
   $('#nav').innerHTML = links.map(([href, t]) => `<a href="${href}" class="${(href === '#/' ? h === '#/' || h === '' : h.startsWith(href)) ? 'on' : ''}">${t}</a>`).join('');
   const unread = S.notifs.filter(n => !n.is_read).length;
-  $('#hdrRight').innerHTML = S.profile ? `
+  const langBtn = `<button class="btn ghost sm langbtn" id="langBtn" data-noi18n title="${LANG === 'zh' ? 'Switch to English' : '切換到中文'}">${LANG === 'zh' ? 'EN' : '中文'}</button>`;
+  $('#hdrRight').innerHTML = langBtn + (S.profile ? `
     <div class="bell" style="position:relative"><button class="btn ghost icon" id="bellBtn" aria-label="Notifications">🔔</button>${unread ? `<span class="dot">${unread}</span>` : ''}<div class="dropdown" id="bellDd" hidden></div></div>
-    <div class="usermenu" style="position:relative"><button class="btn ghost" id="userBtn" style="padding:5px 12px 5px 5px"><span class="avatar sm">${esc(initials(S.profile.full_name))}</span><span style="text-align:left;line-height:1.15"><span style="display:block;font-size:13px">${esc(S.profile.full_name.split(' ')[0])}</span><span class="tiny muted" style="text-transform:capitalize">${esc(r)}</span></span></button>
+    <div class="usermenu" style="position:relative"><button class="btn ghost" id="userBtn" style="padding:5px 12px 5px 5px"><span class="avatar sm">${esc(initials(S.profile.full_name))}</span><span style="text-align:left;line-height:1.15"><span style="display:block;font-size:13px">${esc(S.profile.full_name.split(' ')[0])}</span><span class="tiny muted">${esc(roleName(r))}</span></span></button>
       <div class="dropdown" id="userDd" hidden>
         <div class="hd" style="display:block"><div>${esc(S.profile.full_name)}</div><div class="tiny muted">${esc(S.profile.email)}</div></div>
         ${r === 'student' ? '<a href="#/student/requests">My viewing requests</a><a href="#/student/saved">Saved homes</a>' : ''}
         ${r === 'landlord' ? '<a href="#/landlord">Dashboard</a><a href="#/landlord/new">+ New listing</a>' : ''}
-        ${r === 'admin' ? '<a href="#/admin">Back office</a>' : ''}
+        ${ADMINS.includes(r) ? '<a href="#/admin">Back office</a>' : ''}${r === 'applicant' ? '<a href="#/account">My application</a>' : ''}
         <a href="#/account">My profile</a><button id="outBtn">Sign out</button>
       </div></div>`
-    : `<a class="btn ghost" href="#/login">Log in</a><a class="btn" href="#/register">Sign up</a>`;
+    : `<a class="btn ghost" href="#/login">Log in</a><a class="btn" href="#/register">Sign up</a>`);
+  $('#langBtn').onclick = e => { e.stopPropagation(); setLang(LANG === 'zh' ? 'en' : 'zh'); };
   if (S.profile) {
     $('#outBtn').onclick = signOut;
     $('#userBtn').onclick = e => { e.stopPropagation(); $('#bellDd').hidden = true; $('#userDd').hidden = !$('#userDd').hidden; };
@@ -273,10 +308,10 @@ async function render() {
   app.innerHTML = `<div class="wrap"><div class="empty"><div class="e">🧭</div><h2>Page not found</h2><a class="btn" href="#/">Back home</a></div></div>`;
 }
 function denied(allowed) {
-  const names = allowed.map(a => a[0].toUpperCase() + a.slice(1)).join(' or ');
+  const names = [...new Set(allowed.map(roleName))].join(' or ');
   return `<div class="wrap"><div class="card" style="max-width:560px;margin:60px auto;text-align:center">
     <div style="font-size:44px">🔒</div><h2>Access restricted</h2>
-    <p class="muted">This page is only available to <b>${esc(names)}</b> accounts. You are currently ${S.profile ? `signed in as a <b>${esc(role())}</b>` : 'not signed in'}.</p>
+    <p class="muted">This page is only available to <b>${esc(names)}</b> accounts. You are currently ${S.profile ? `signed in as <b>${esc(roleName(role()))}</b>${role() === 'applicant' ? ' (your Administrator application is waiting for Super Admin approval)' : ''}` : 'not signed in'}.</p>
     <p class="small muted">Fu Jen Housing uses role-based permissions: students, landlords and the housing office each see different tools.</p>
     <div class="row" style="justify-content:center">${S.profile ? '<a class="btn ghost" href="#/">Go home</a>' : `<a class="btn" href="#/login?next=${encodeURIComponent(location.hash)}">Log in</a>`}<a class="btn ghost" href="#/about#roles">See roles</a></div></div></div>`;
 }
@@ -288,7 +323,7 @@ function lcard(l) {
     <div class="img">${photo(l)}<div class="tl">${chip(TYPES[l.type] || l.type)}${l.english_friendly ? chip('English OK', 'brand') : ''}</div></div>
     <div class="body">
       <div class="price">${ntd(l.price)} <small>/ month</small></div>${fxSpan(l.price)}
-      <div class="t">${esc(l.title)}</div>
+      <div class="t" data-noi18n>${esc(lt(l, 'title'))}</div>
       <div class="meta"><span>📍 ${esc(l.district)}</span><span>🚶 ${walk(l.distance_m)} min to campus</span></div>
       <div class="meta">${l.utilities_included ? '<span>💡 Utilities incl.</span>' : ''}${l.landlord_verified ? '<span style="color:var(--ok)">✔ Verified landlord</span>' : ''}${l.gender_pref !== 'any' ? `<span>${l.gender_pref === 'female' ? '♀ Female only' : '♂ Male only'}</span>` : ''}</div>
     </div></a>`;
@@ -312,7 +347,7 @@ function makeMap(el, listings, opts = {}) {
   listings.filter(l => l.lat && l.lng).forEach(l => {
     pts.push([l.lat, l.lng]);
     const m = L.marker([l.lat, l.lng], { icon: L.divIcon({ className: '', html: `<div class="pricepin">${(l.price / 1000).toFixed(1)}k</div>`, iconSize: [52, 22], iconAnchor: [26, 11] }) }).addTo(map);
-    if (!opts.single) m.bindPopup(`<b>${esc(l.title)}</b><br>${ntd(l.price)}/mo · ${walk(l.distance_m)} min walk<br><a href="#/listing/${l.id}">View details →</a>`);
+    if (!opts.single) m.bindPopup(`<b>${esc(lt(l, 'title'))}</b><br>${ntd(l.price)}/mo · ${walk(l.distance_m)} min walk<br><a href="#/listing/${l.id}">View details →</a> · <a href="${gmaps(l)}" target="_blank" rel="noopener">Google Maps ↗</a>`);
   });
   if (pts.length > 1 && !opts.single) map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
   if (opts.single && pts.length > 1) map.fitBounds(pts, { padding: [50, 50], maxZoom: 16 });
@@ -454,14 +489,14 @@ route(/^\/listing\/(\d+)$/, async m => {
       <button class="btn block lg" style="margin-top:14px">Request a viewing</button>
       <p class="tiny muted" style="margin:8px 0 0;text-align:center">The landlord gets notified instantly. No payment needed.</p></form>`;
   else if (own) side = `<div class="note brand">This is your listing.</div><a class="btn block" style="margin-top:12px" href="#/landlord/edit/${id}">Edit listing</a><a class="btn ghost block" style="margin-top:8px" href="#/landlord/requests">View requests</a>`;
-  else side = `<div class="note">Viewing requests are made by <b>student</b> accounts. You are signed in as <b>${esc(role())}</b>.</div>${isRole('admin') ? `<a class="btn ghost block" style="margin-top:12px" href="#/admin/listings">Manage in back office</a>` : ''}`;
+  else side = `<div class="note">Viewing requests are made by <b>student</b> accounts. You are signed in as <b>${esc(role())}</b>.</div>${isStaff() ? `<a class="btn ghost block" style="margin-top:12px" href="#/admin/listings">Manage in back office</a>` : ''}`;
 
   app.innerHTML = `<div class="wrap">
     <div class="row" style="padding-top:22px"><a href="javascript:history.back()" class="small">← Back</a></div>${banner}
     <div class="gallery ${P.length < 2 ? 'one' : ''}">${(P.length ? P.slice(0, 3) : ['']).map((p, i) => `<div data-ph="${i}">${p ? `<img src="${esc(p)}" alt="Photo ${i + 1}" onerror="this.style.display='none'">` : '<div class="noimg">🏠</div>'}</div>`).join('')}</div>
     <div class="detail"><div>
       <div class="row">${chip(TYPES[l.type])}${chip(l.district, 'gray')}${l.english_friendly ? chip('English-friendly', 'brand') : ''}${l.utilities_included ? chip('Utilities included', 'accent') : ''}${l.gender_pref !== 'any' ? chip(l.gender_pref === 'female' ? 'Female only' : 'Male only', 'info') : ''}</div>
-      <h1 style="font-size:2rem;margin-top:12px">${esc(l.title)}</h1>
+      <h1 style="font-size:2rem;margin-top:12px" data-noi18n>${esc(lt(l, 'title'))}</h1>
       <p class="muted">📍 ${esc(l.address)} · ${dist(l.distance_m)} from Fu Jen (about ${walk(l.distance_m)} min walk)</p>
       <div class="facts">
         <div class="fact"><b>${l.bedrooms}</b><span>Bedroom${l.bedrooms === 1 ? '' : 's'}</span></div>
@@ -469,10 +504,11 @@ route(/^\/listing\/(\d+)$/, async m => {
         <div class="fact"><b>${l.size_ping ? l.size_ping + ' ping' : '—'}</b><span>${l.size_ping ? '≈ ' + Math.round(l.size_ping * 3.3) + ' m²' : 'Size'}</span></div>
         <div class="fact"><b>${l.min_lease_months} mo</b><span>Minimum lease</span></div>
       </div>
-      <h3>About this home</h3><p style="white-space:pre-line;color:var(--ink-2)">${esc(l.description)}</p>
+      <h3>About this home</h3><p style="white-space:pre-line;color:var(--ink-2)" data-noi18n>${esc(lt(l, 'description'))}</p>
       <h3 style="margin-top:26px">What's included</h3>
       <div class="amen">${(l.amenities || []).map(a => `<div>${esc(a)}</div>`).join('') || '<span class="muted">Not specified</span>'}${l.furnished ? '<div>Furnished</div>' : ''}</div>
       <h3 style="margin-top:26px">Location</h3><div class="map sm" id="lmap"></div>
+      <div class="row gmaps"><a class="btn ghost sm" target="_blank" rel="noopener" href="${gmaps(l)}">📍 Open in Google Maps ↗</a>${l.lat ? `<a class="btn ghost sm" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&origin=${CAMPUS.lat},${CAMPUS.lng}&destination=${l.lat},${l.lng}&travelmode=walking">🚶 Walking route from Fu Jen ↗</a>` : ''}</div>
       <p class="small muted" style="margin-top:8px">Exact address shared by the landlord after the viewing is confirmed.${l.lat ? ' Icons on the map show the nearest place of each kind.' : ''}</p>
       <div class="card nearcard" id="nearby" style="margin-top:18px"></div>
     </div>
@@ -502,6 +538,20 @@ route(/^\/listing\/(\d+)$/, async m => {
 });
 
 /* ---------- Auth pages ---------- */
+/* ---------- password helpers (same rules are enforced in the database by register_user) ---------- */
+const PW_RULES = [['len', 'At least 8 characters', p => p.length >= 8], ['up', 'An uppercase letter (A–Z)', p => /[A-Z]/.test(p)], ['low', 'A lowercase letter (a–z)', p => /[a-z]/.test(p)], ['num', 'A number (0–9)', p => /[0-9]/.test(p)]];
+const pwOk = p => PW_RULES.every(r => r[2](p));
+const pwField = (name, label, ac = 'new-password', extra = '') => `<label>${label}</label><div class="pwwrap"><input name="${name}" type="password" required autocomplete="${ac}" ${extra}><button type="button" class="pweye" data-eye aria-label="Show password" title="Show password">👁 Show</button></div>`;
+const pwRulesBox = () => `<ul class="pwrules" id="pwRules" aria-live="polite">${PW_RULES.map(([k, t]) => `<li data-r="${k}">${t}</li>`).join('')}</ul>`;
+function bindPw(form, pwName = 'pw', pw2Name = 'pw2') {
+  $$('[data-eye]', form).forEach(b => b.onclick = () => { const i = b.previousElementSibling, show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? '🙈 Hide' : '👁 Show'; b.setAttribute('aria-label', show ? 'Hide password' : 'Show password'); });
+  const pw = form[pwName], pw2 = form[pw2Name], box = $('#pwRules', form), mm = $('#pwMatch', form);
+  const upd = () => {
+    if (box && pw) PW_RULES.forEach(([k, , fn]) => box.querySelector(`[data-r="${k}"]`).className = pw.value ? (fn(pw.value) ? 'ok' : 'bad') : '');
+    if (mm && pw2) { mm.textContent = pw2.value && pw.value !== pw2.value ? '✕ Passwords do not match' : pw2.value ? '✓ Passwords match' : ''; mm.className = 'hint ' + (pw2.value && pw.value !== pw2.value ? 'bad' : 'ok'); }
+  };
+  pw?.addEventListener('input', upd); pw2?.addEventListener('input', upd); upd();
+}
 function authShell(inner, title, sub) {
   return `<div class="wrap"><div class="auth"><div class="pic"><h2 style="color:#fff">${title}</h2><p>${sub}</p></div><div class="frm">${inner}</div></div></div>`;
 }
@@ -511,7 +561,8 @@ route(/^\/login$/, async (m, q) => {
   app.innerHTML = authShell(`
     ${next && next.startsWith('#/admin') ? '<div class="chip brand" style="margin-bottom:10px">🛡️ Back office</div><h2>Back office login</h2><p class="muted">Housing office staff only. Log in with an admin account.</p>' : '<h2>Welcome back</h2><p class="muted">Log in to manage your viewings, listings or the back office.</p>'}
     <form id="lf"><label>Email</label><input name="email" type="email" required autocomplete="email">
-    <label>Password</label><input name="pw" type="password" required autocomplete="current-password">
+    ${pwField('pw', 'Password', 'current-password')}
+    <div class="row between" style="margin-top:6px"><span></span><a class="small" href="#/forgot">Forgot password?</a></div>
     <div class="err" id="lErr"></div><button class="btn block lg" style="margin-top:16px">Log in</button></form>
     <p class="small muted" style="margin-top:12px">No account? <a href="#/register">Sign up</a></p>
     <div class="divider">DEMO ACCOUNTS FOR EVALUATORS</div>
@@ -526,14 +577,15 @@ route(/^\/login$/, async (m, q) => {
     toast(`Welcome, ${S.profile.full_name.split(' ')[0]}!`, 'ok');
     location.hash = next || homeFor();
   };
+  bindPw($('#lf'));
   $('#lf').onsubmit = e => { e.preventDefault(); doLogin(e.target.email.value.trim(), e.target.pw.value); };
   $$('[data-demo]').forEach(b => b.onclick = () => { $('#lf').email.value = b.dataset.demo; $('#lf').pw.value = DEMO_PASS; doLogin(b.dataset.demo, DEMO_PASS); });
 });
-function homeFor() { return { student: '#/search', landlord: '#/landlord', admin: '#/admin' }[role()] || '#/'; }
+function homeFor() { return { student: '#/search', landlord: '#/landlord', admin: '#/admin', super_admin: '#/admin', applicant: '#/account' }[role()] || '#/'; }
 
 route(/^\/register$/, async (m, q) => {
   if (S.profile) { location.hash = homeFor(); return; }
-  const r0 = q.get('role') === 'landlord' ? 'landlord' : 'student';
+  const r0 = ['landlord', 'applicant'].includes(q.get('role')) ? q.get('role') : 'student';
   app.innerHTML = authShell(`
     <h2>Create your account</h2><p class="muted">Free for students and landlords.</p>
     <form id="rf" novalidate>
@@ -541,40 +593,76 @@ route(/^\/register$/, async (m, q) => {
       <div class="rolepick">
         <label><input type="radio" name="role" value="student" ${r0 === 'student' ? 'checked' : ''}><span><b>🎓 Student</b><span class="small muted">Looking for a home</span></span></label>
         <label><input type="radio" name="role" value="landlord" ${r0 === 'landlord' ? 'checked' : ''}><span><b>🏠 Landlord</b><span class="small muted">Renting out a property</span></span></label>
+        <label><input type="radio" name="role" value="applicant" ${r0 === 'applicant' ? 'checked' : ''}><span><b>🛡️ Housing office staff</b><span class="small muted">Apply for Administrator (needs Super Admin approval)</span></span></label>
       </div>
+      <div id="whyBox" ${r0 === 'applicant' ? '' : 'hidden'}><label>Why do you need Administrator access? *</label><textarea name="reason" rows="2" placeholder="e.g. I work at the International Student Office and will moderate Xinzhuang listings."></textarea><div class="hint">Your account stays <b>pending</b> until a Super Admin approves it. Until then you cannot open the back office.</div></div>
       <div class="fgrid">
         <div class="full"><label>Full name *</label><input name="name" required minlength="2" autocomplete="name"></div>
         <div class="full"><label>Email *</label><input name="email" type="email" required autocomplete="email"></div>
-        <div><label>Password * <span class="muted">(min. 8)</span></label><input name="pw" type="password" required minlength="8" autocomplete="new-password"></div>
-        <div><label>Confirm password *</label><input name="pw2" type="password" required autocomplete="new-password"></div>
+        <div>${pwField('pw', 'Password *')}</div>
+        <div>${pwField('pw2', 'Confirm password *')}<div class="hint" id="pwMatch"></div></div>
+        <div class="full">${pwRulesBox()}</div>
         <div><label>Phone</label><input name="phone" placeholder="+886 9xx xxx xxx"></div>
         <div><label>Nationality</label><input name="nat" placeholder="e.g. Spain"></div>
       </div>
       <div class="err" id="rErr"></div>
       <button class="btn block lg" style="margin-top:16px">Create account</button>
     </form><p class="small muted" style="margin-top:12px">Already registered? <a href="#/login">Log in</a></p>
-    <p class="tiny muted">Admin accounts cannot be created here; they are assigned by the housing office.</p>`, 'Join Fu Jen Housing', 'Students find verified homes. Landlords reach the international community at Fu Jen.');
+    <p class="tiny muted">Administrator accounts must be approved by the Super Admin. The Super Admin account is never created here.</p>`, 'Join Fu Jen Housing', 'Students find verified homes. Landlords reach the international community at Fu Jen.');
+  bindPw($('#rf'));
+  $$('#rf [name=role]').forEach(r => r.onchange = () => { $('#whyBox').hidden = $('#rf').role.value !== 'applicant'; });
   $('#rf').onsubmit = async e => {
     e.preventDefault(); const f = e.target, err = $('#rErr'); err.textContent = '';
-    const v = { role: f.role.value, name: f.name.value.trim(), email: f.email.value.trim(), pw: f.pw.value, pw2: f.pw2.value };
+    const v = { role: f.role.value, name: f.name.value.trim(), email: f.email.value.trim(), pw: f.pw.value, pw2: f.pw2.value, reason: f.reason.value.trim() };
     if (v.name.length < 2) return err.textContent = 'Please enter your full name.';
     if (!/^\S+@\S+\.\S+$/.test(v.email)) return err.textContent = 'Please enter a valid email.';
-    if (v.pw.length < 8) return err.textContent = 'Password must have at least 8 characters.';
+    if (!pwOk(v.pw)) return err.textContent = 'Your password does not meet the requirements listed below.';
     if (v.pw !== v.pw2) return err.textContent = 'Passwords do not match.';
+    if (v.role === 'applicant' && v.reason.length < 10) return err.textContent = 'Please explain why you need Administrator access (at least 10 characters).';
     const btn = f.querySelector('button.btn'); btn.disabled = true;
-    const { error } = await sb.rpc('register_user', { p_email: v.email, p_password: v.pw, p_full_name: v.name, p_role: v.role, p_phone: f.phone.value.trim() || null, p_nationality: f.nat.value.trim() || null });
+    const { error } = await sb.rpc('register_user', { p_email: v.email, p_password: v.pw, p_full_name: v.name, p_role: v.role, p_phone: f.phone.value.trim() || null, p_nationality: f.nat.value.trim() || null, p_reason: v.role === 'applicant' ? v.reason : null });
     if (error) { btn.disabled = false; return err.textContent = errMsg(error); }
     const { error: e2 } = await sb.auth.signInWithPassword({ email: v.email, password: v.pw });
     btn.disabled = false;
     if (e2) return err.textContent = 'Account created, but automatic login failed: ' + e2.message;
     await loadProfile(); await loadNotifs();
-    toast('Account created. Welcome!', 'ok'); location.hash = v.role === 'landlord' ? '#/landlord' : '#/search';
+    toast(v.role === 'applicant' ? 'Application sent. A Super Admin will review it.' : 'Account created. Welcome!', 'ok'); location.hash = homeFor();
+  };
+});
+
+route(/^\/forgot$/, async () => {
+  app.innerHTML = authShell(`<h2>Forgot your password?</h2><p class="muted">Enter the email of your account. We will send you a secure link to choose a new password.</p>
+    <form id="ff"><label>Email</label><input name="email" type="email" required autocomplete="email"><div class="err" id="fErr"></div><div id="fOk"></div>
+    <button class="btn block lg" style="margin-top:16px">Send reset link</button></form><p class="small muted" style="margin-top:12px"><a href="#/login">← Back to log in</a></p>`, 'Locked out?', 'It happens. Reset links expire after one hour and can only be used once.');
+  $('#ff').onsubmit = async e => {
+    e.preventDefault(); const f = e.target, email = f.email.value.trim(); $('#fErr').textContent = ''; $('#fOk').innerHTML = '';
+    if (!/^\S+@\S+\.\S+$/.test(email)) return $('#fErr').textContent = 'Please enter a valid email.';
+    const btn = f.querySelector('button'); btn.disabled = true; btn.textContent = 'Sending…';
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    btn.disabled = false; btn.textContent = 'Send reset link';
+    if (error) return $('#fErr').textContent = /rate|seconds/i.test(error.message) ? 'Too many requests. Please wait a minute and try again.' : errMsg(error);
+    $('#fOk').innerHTML = '<div class="note brand" style="margin-top:12px">📧 If this email is registered, a reset link is on its way. Open it on this device to choose a new password.</div>';
+  };
+});
+route(/^\/reset$/, async () => {
+  if (!S.session) { app.innerHTML = authShell(`<h2>Reset link expired</h2><p class="muted">This page only works from a valid reset link. Please request a new one.</p><a class="btn" href="#/forgot">Request a new link</a>`, 'Choose a new password', ''); return; }
+  app.innerHTML = authShell(`<h2>Choose a new password</h2><p class="muted">For ${esc(S.session.user.email)}</p>
+    <form id="nf">${pwField('pw', 'New password *')}${pwField('pw2', 'Confirm new password *')}<div class="hint" id="pwMatch"></div>${pwRulesBox()}<div class="err" id="nErr"></div>
+    <button class="btn block lg" style="margin-top:16px">Save new password</button></form>`, 'Choose a new password', 'Use something you have not used before.');
+  bindPw($('#nf'));
+  $('#nf').onsubmit = async e => {
+    e.preventDefault(); const f = e.target; $('#nErr').textContent = '';
+    if (!pwOk(f.pw.value)) return $('#nErr').textContent = 'Your password does not meet the requirements.';
+    if (f.pw.value !== f.pw2.value) return $('#nErr').textContent = 'Passwords do not match.';
+    const { error } = await sb.auth.updateUser({ password: f.pw.value });
+    if (error) return $('#nErr').textContent = errMsg(error);
+    S.recovery = false; await loadProfile(); await loadNotifs(); toast('Password updated. You are logged in.', 'ok'); location.hash = homeFor();
   };
 });
 
 route(/^\/account$/, async () => {
   const p = S.profile;
-  app.innerHTML = `<div class="wrap" style="max-width:720px"><div class="page-head"><h1 style="font-size:2rem">My profile</h1><p>Role: ${chip(p.role, 'brand')} ${p.landlord_verified ? chip('Verified landlord', 'ok') : ''}</p></div>
+  app.innerHTML = `<div class="wrap" style="max-width:720px"><div class="page-head"><h1 style="font-size:2rem">My profile</h1><p>Role: ${chip(roleName(p.role), 'brand')}${ADMINS.includes(p.role) ? ' ' + chip('Scope: ' + (p.role === 'super_admin' ? 'all districts' : (p.admin_districts || []).join(', ') || 'none'), 'gray') : ''} ${p.landlord_verified ? chip('Verified landlord', 'ok') : ''}</p></div>
     <form class="card" id="pf" style="margin:20px 0 60px"><div class="fgrid">
       <div class="full"><label>Full name</label><input name="full_name" value="${esc(p.full_name)}" required></div>
       <div><label>Email</label><input value="${esc(p.email)}" disabled></div>
@@ -582,16 +670,26 @@ route(/^\/account$/, async () => {
       <div><label>Nationality</label><input name="nationality" value="${esc(p.nationality || '')}"></div>
       <div><label>${p.role === 'student' ? 'Department / program' : 'Company (optional)'}</label><input name="university_dept" value="${esc(p.university_dept || '')}"></div>
       <div class="full"><label>About me</label><textarea name="bio">${esc(p.bio || '')}</textarea></div>
-      <div class="full"><label>New password <span class="muted">(leave empty to keep)</span></label><input name="pw" type="password" minlength="8" autocomplete="new-password"></div>
-    </div><div class="row" style="margin-top:16px"><button class="btn">Save changes</button></div></form></div>`;
+      <div class="full">${pwField('pw', 'New password <span class="muted">(leave empty to keep)</span>', 'new-password', 'data-opt')}${pwRulesBox()}</div>
+    </div><div class="row" style="margin-top:16px"><button class="btn">Save changes</button></div></form>${appCard(p)}</div>`;
+  $('#pf').pw.required = false; bindPw($('#pf'));
+  const af = $('#af'); if (af) af.onsubmit = async e => { e.preventDefault(); const { error } = await sb.rpc('apply_for_admin', { p_reason: e.target.reason.value.trim() }); if (error) return toast(errMsg(error), 'bad'); await loadProfile(); toast('Application sent. A Super Admin will review it.', 'ok'); render(); };
   $('#pf').onsubmit = async e => {
     e.preventDefault(); const f = e.target;
     const { error } = await sb.from('profiles').update({ full_name: f.full_name.value.trim(), phone: f.phone.value.trim() || null, nationality: f.nationality.value.trim() || null, university_dept: f.university_dept.value.trim() || null, bio: f.bio.value.trim() || null }).eq('id', p.id);
     if (error) return toast(errMsg(error), 'bad');
-    if (f.pw.value) { if (f.pw.value.length < 8) return toast('Password must have at least 8 characters', 'bad'); const r = await sb.auth.updateUser({ password: f.pw.value }); if (r.error) return toast(errMsg(r.error), 'bad'); }
+    if (f.pw.value) { if (!pwOk(f.pw.value)) return toast('The new password does not meet the requirements', 'bad'); const r = await sb.auth.updateUser({ password: f.pw.value }); if (r.error) return toast(errMsg(r.error), 'bad'); }
     await loadProfile(); renderChrome(); toast('Profile saved', 'ok');
   };
-}, ['student', 'landlord', 'admin']);
+}, ['student', 'landlord', 'applicant', ...ADMINS]);
+
+function appCard(p) {
+  if (p.role === 'super_admin' || p.role === 'admin') return '';
+  const st = p.admin_status;
+  if (st === 'pending') return `<div class="card appcard pending"><h3>🛡️ Administrator application · ${statusChip('pending', LSTATUS)}</h3><p class="small">Sent ${fmtDate(p.admin_applied_at)}. A Super Admin must approve it. <b>Until then you cannot open the back office</b>: try <a href="#/admin">#/admin</a> and you will see "Access restricted".</p><p class="small muted">Your reason: ${esc(p.admin_reason || '')}</p></div>`;
+  const rej = st === 'rejected' ? '<div class="note bad" style="margin-bottom:10px">Your previous application was rejected. You can apply again.</div>' : '';
+  return `<form class="card appcard" id="af"><h3>🛡️ Apply for Administrator access</h3>${rej}<p class="small muted">For housing office staff only. Administrators moderate listings and viewings in the districts the Super Admin assigns them.</p><label>Why do you need access? *</label><textarea name="reason" rows="2" required minlength="10"></textarea><button class="btn ghost" style="margin-top:10px">Send application</button></form>`;
+}
 
 /* ---------- Student ---------- */
 function timeline(st) {
@@ -648,7 +746,7 @@ async function landlordSide(active) {
 }
 function listingRow(l, actions) {
   return `<tr><td><div class="row" style="flex-wrap:nowrap"><div class="thumb">${l.photos?.[0] ? `<img class="thumb" src="${esc(l.photos[0])}" alt="">` : ''}</div><div><a href="#/listing/${l.id}" style="color:var(--ink);font-weight:650">${esc(l.title)}</a><div class="tiny muted">${esc(TYPES[l.type])} · ${esc(l.district)} · #${l.id}</div></div></div></td>
-    <td>${ntd(l.price)}</td><td>${statusChip(l.status, LSTATUS)}${l.status === 'rejected' && l.admin_note ? `<div class="tiny" style="color:var(--bad);max-width:220px">${esc(l.admin_note)}</div>` : ''}</td><td>${l.views}</td><td class="tiny muted">${fmtDate(l.updated_at)}</td><td><div class="row" style="flex-wrap:nowrap">${actions(l)}</div></td></tr>`;
+    <td data-v="${l.price}">${ntd(l.price)}</td><td>${esc(l.district)}</td><td>${statusChip(l.status, LSTATUS)}${l.status === 'rejected' && l.admin_note ? `<div class="tiny" style="color:var(--bad);max-width:220px">${esc(l.admin_note)}</div>` : ''}</td><td>${l.views}</td><td class="tiny muted" data-v="${esc(l.updated_at)}">${fmtDate(l.updated_at)}</td><td><div class="row" style="flex-wrap:nowrap">${actions(l)}</div></td></tr>`;
 }
 route(/^\/landlord$/, async () => {
   const [{ data: ls }, { data: vs }] = await Promise.all([
@@ -680,7 +778,7 @@ route(/^\/landlord\/listings$/, async () => {
   const side = await landlordSide('ls');
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
     <div class="row between"><div><h1 style="font-size:1.8rem">My listings</h1><p class="muted">New listings and edits are reviewed by the housing office before they go live.</p></div><a class="btn" href="#/landlord/new">+ New listing</a></div>
-    <div class="tbwrap" style="margin-top:16px"><table class="tb"><thead><tr><th>Listing</th><th>Rent</th><th>Status</th><th>Views</th><th>Updated</th><th></th></tr></thead><tbody>
+    <div class="tbwrap" style="margin-top:16px"><table class="tb"><thead><tr><th>Listing</th><th>Rent</th><th>District</th><th>Status</th><th>Views</th><th>Updated</th><th></th></tr></thead><tbody>
     ${ls.map(l => listingRow(l, l => `<a class="btn ghost sm" href="#/landlord/edit/${l.id}">Edit</a>${l.status === 'archived' ? `<button class="btn soft sm" data-unarch="${l.id}">Re-publish</button>` : `<button class="btn ghost sm" data-arch="${l.id}">Archive</button>`}<button class="btn danger sm" data-del="${l.id}">Delete</button>`)).join('') || `<tr><td colspan="6"><div class="empty"><div class="e">🏠</div>No listings yet. <a href="#/landlord/new">Create one</a></div></td></tr>`}
     </tbody></table></div></section></div></div>`;
   $$('[data-arch]').forEach(b => b.onclick = async () => { const { error } = await sb.from('listings').update({ status: 'archived' }).eq('id', b.dataset.arch); if (error) return toast(errMsg(error), 'bad'); toast('Listing archived (hidden from students)'); render(); });
@@ -691,7 +789,7 @@ route(/^\/landlord\/listings$/, async () => {
 async function listingForm(id) {
   let l = { title: '', description: '', type: 'room', price: '', deposit: '', utilities_included: false, district: 'Xinzhuang', address: '', distance_m: '', lat: null, lng: null, bedrooms: 1, bathrooms: 1, size_ping: '', furnished: true, english_friendly: true, gender_pref: 'any', amenities: [], available_from: new Date().toISOString().slice(0, 10), min_lease_months: 6, photos: [] };
   if (id) { const { data, error } = await sb.from('listings').select('*').eq('id', id).maybeSingle(); if (error) throw error; if (!data) { app.innerHTML = '<div class="wrap"><div class="empty">Listing not found</div></div>'; return; } l = data; }
-  const isAdm = isRole('admin');
+  const isAdm = isStaff();
   const side = isAdm ? '' : await landlordSide(id ? 'ls' : 'new');
   let photos = [...(l.photos || [])];
   app.innerHTML = `<div class="wrap"><div class="${isAdm ? '' : 'dash'}" style="${isAdm ? 'padding:28px 0 60px' : ''}">${side}<section>
@@ -704,6 +802,9 @@ async function listingForm(id) {
         <div><label>Type *</label><select name="type">${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${l.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
         <div><label>Housemates</label><select name="gender_pref"><option value="any">Anyone</option><option value="female" ${l.gender_pref === 'female' ? 'selected' : ''}>Female only</option><option value="male" ${l.gender_pref === 'male' ? 'selected' : ''}>Male only</option></select></div>
         <div class="full"><label>Description *</label><textarea name="description" rows="5" placeholder="Describe the home, the building, transport, house rules…">${esc(l.description)}</textarea></div>
+        <div class="full zhbox"><div class="small"><b>中文版本 · Chinese version</b> <span class="muted">(optional, shown when visitors switch to 中文)</span></div>
+          <label>標題 Title (中文)</label><input name="title_zh" value="${esc(l.title_zh || '')}" maxlength="120" placeholder="例如：輔大旁明亮雅房，步行5分鐘">
+          <label>描述 Description (中文)</label><textarea name="description_zh" rows="3" placeholder="介紹房屋、交通、房規…">${esc(l.description_zh || '')}</textarea></div>
       </div></div>
       <div class="card"><h3>2. Price &amp; contract</h3><div class="fgrid">
         <div><label>Monthly rent (NT$) *</label><input name="price" type="number" min="1000" max="200000" step="100" value="${esc(l.price)}"></div>
@@ -759,7 +860,7 @@ async function listingForm(id) {
   f.onsubmit = async e => {
     e.preventDefault(); const err = $('#lfErr'); err.textContent = '';
     const v = {
-      title: f.title.value.trim(), description: f.description.value.trim(), type: f.type.value, gender_pref: f.gender_pref.value,
+      title: f.title.value.trim(), description: f.description.value.trim(), title_zh: f.title_zh.value.trim() || null, description_zh: f.description_zh.value.trim() || null, type: f.type.value, gender_pref: f.gender_pref.value,
       price: +f.price.value, deposit: +(f.deposit.value || 0), available_from: f.available_from.value, min_lease_months: +f.min_lease_months.value,
       utilities_included: f.utilities_included.checked, bedrooms: +f.bedrooms.value, bathrooms: +f.bathrooms.value, size_ping: f.size_ping.value ? +f.size_ping.value : null,
       furnished: f.furnished.checked, english_friendly: f.english_friendly.checked, amenities: $$('#amen button.on').map(b => b.dataset.a),
@@ -783,7 +884,7 @@ async function listingForm(id) {
   };
 }
 route(/^\/landlord\/new$/, () => listingForm(null), ['landlord']);
-route(/^\/landlord\/edit\/(\d+)$/, m => listingForm(+m[1]), ['landlord', 'admin']);
+route(/^\/landlord\/edit\/(\d+)$/, m => listingForm(+m[1]), ['landlord', ...ADMINS]);
 
 route(/^\/landlord\/requests$/, async (m, q) => {
   const tab = q.get('tab') || 'pending';
@@ -824,12 +925,34 @@ route(/^\/landlord\/requests$/, async (m, q) => {
 
 /* ---------- Admin back office ---------- */
 async function adminSide(active) {
-  const [{ count: pl }, { count: pu }] = await Promise.all([
+  const sup = isSuper();
+  const [{ count: pl }, { count: pu }, apps] = await Promise.all([
     sb.from('listings').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-    sb.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'landlord').eq('landlord_verified', false)]);
+    sb.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'landlord').eq('landlord_verified', false),
+    sup ? sb.from('profiles').select('id', { count: 'exact', head: true }).eq('admin_status', 'pending') : Promise.resolve({ count: 0 })]);
   const a = (k, href, t, cnt) => `<a href="${href}" class="${active === k ? 'on' : ''}">${t}${cnt ? `<span class="cnt">${cnt}</span>` : ''}</a>`;
-  return `<aside class="side"><div class="who"><div class="row"><div class="avatar sm">🛡️</div><div><b class="small">Back office</b><div class="tiny muted">${esc(S.profile.full_name)}</div></div></div></div>
-    ${a('dash', '#/admin', '📊 Dashboard')}${a('mod', '#/admin/moderation', '✅ Moderation queue', pl)}${a('ls', '#/admin/listings', '🏠 All listings')}${a('us', '#/admin/users', '👥 Users & roles', pu)}${a('vw', '#/admin/viewings', '📅 Viewings')}${a('log', '#/admin/activity', '🧾 Activity log')}</aside>`;
+  const scope = sup ? 'All districts' : (S.profile.admin_districts || []).join(', ') || 'No district assigned';
+  return `<aside class="side"><div class="who"><div class="row"><div class="avatar sm">${sup ? '👑' : '🛡️'}</div><div><b class="small">${sup ? 'Super Admin' : 'Administrator'}</b><div class="tiny muted">${esc(S.profile.full_name)}</div></div></div><div class="tiny scope">Scope: <b>${esc(scope)}</b></div></div>
+    ${a('dash', '#/admin', '📊 Dashboard')}${a('mod', '#/admin/moderation', '✅ Moderation queue', pl)}${a('ls', '#/admin/listings', '🏠 All listings')}${a('us', '#/admin/users', sup ? '👥 Users & roles' : '👥 Students & landlords', pu)}${a('vw', '#/admin/viewings', '📅 Viewings')}${sup ? a('ap', '#/admin/applications', '🧑‍💼 Admin applications', apps.count) : ''}${a('log', '#/admin/activity', sup ? '🧾 Audit trail' : '🧾 My activity')}</aside>`;
+}
+function enhanceTable(table, key) {
+  if (!table) return;
+  const ths = $$('thead th', table), store = lsGet('fjh_tb_' + key) || { hide: [], sort: null };
+  const save = () => lsSet('fjh_tb_' + key, store);
+  const cellVal = td => { const v = td?.dataset.v ?? td?.textContent.trim() ?? ''; if (/^[\s\d.,NT$%#-]+$/.test(v) && /\d/.test(v)) return +v.replace(/[^\d.-]/g, ''); const d = /\d{4}/.test(v) && Date.parse(v); return d || v.toLowerCase(); };
+  const applyHide = () => { $$('tr', table).forEach(tr => [...tr.children].forEach((c, i) => { if (c.colSpan > 1) return; c.style.display = store.hide.includes(i) ? 'none' : ''; })); };
+  const applySort = () => {
+    ths.forEach((th, i) => th.dataset.dir = store.sort?.i === i ? store.sort.dir : '');
+    if (!store.sort) return; const { i, dir } = store.sort, tb = $('tbody', table);
+    const rows = $$('tr', tb).filter(r => r.children.length > 1);
+    rows.sort((a, b) => { const x = cellVal(a.children[i]), y = cellVal(b.children[i]); return (x > y ? 1 : x < y ? -1 : 0) * (dir === 'asc' ? 1 : -1); }).forEach(r => tb.append(r));
+  };
+  ths.forEach((th, i) => { if (!th.textContent.trim() || /actions/i.test(th.textContent)) return; th.classList.add('sortable'); th.title = 'Click to sort'; th.onclick = () => { store.sort = { i, dir: store.sort?.i === i && store.sort.dir === 'asc' ? 'desc' : 'asc' }; save(); applySort(); }; });
+  const menu = document.createElement('details'); menu.className = 'colpick';
+  menu.innerHTML = `<summary class="btn ghost sm">☰ Columns</summary><div class="dd">${ths.map((th, i) => th.textContent.trim() ? `<label class="check"><input type="checkbox" data-ci="${i}" ${store.hide.includes(i) ? '' : 'checked'} ${i === 0 ? 'disabled' : ''}> ${esc(th.textContent.trim())}</label>` : '').join('')}</div>`;
+  table.closest('.tbwrap').before(menu);
+  $$('[data-ci]', menu).forEach(c => c.onchange = () => { const i = +c.dataset.ci; store.hide = c.checked ? store.hide.filter(x => x !== i) : [...store.hide, i]; save(); applyHide(); });
+  applySort(); applyHide();
 }
 function csv(name, rows) {
   const out = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
@@ -944,7 +1067,7 @@ route(/^\/admin$/, async (m, q) => {
     unver && `<a href="#/admin/users?role=landlord">🔵 <b>${unver}</b> landlord${unver > 1 ? 's' : ''} not verified yet</a>`].filter(Boolean);
 
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
-    <div class="row between"><div><h1 style="font-size:1.8rem">Housing office dashboard</h1><p class="muted" style="margin:0">Read-only overview for the housing office · updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · auto-refreshes every 60 s</p></div><button class="btn ghost" id="dRef">↻ Refresh</button></div>
+    <div class="row between"><div><h1 style="font-size:1.8rem">Housing office dashboard</h1><p class="muted" style="margin:0">Read-only · scope: <b>${esc(isSuper() ? 'all districts (Super Admin)' : (S.profile.admin_districts || []).join(', '))}</b> · updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · auto-refreshes every 60 s</p></div><button class="btn ghost" id="dRef">↻ Refresh</button></div>
     <form class="dfilter card" id="dF">
       <div class="seg">${presets.map(([k, t]) => `<button type="button" data-p="${k}" class="${preset === k ? 'on' : ''}">${t}</button>`).join('')}</div>
       <div class="row"><label class="small">From <input type="date" name="from" value="${esc(from)}" max="${today}"></label><label class="small">To <input type="date" name="to" value="${esc(to)}" max="${today}"></label><button class="btn sm">Apply</button></div>
@@ -953,11 +1076,11 @@ route(/^\/admin$/, async (m, q) => {
     ${bad ? '<div class="note bad" style="margin-bottom:16px">⚠ The start date must be on or before the end date. Please fix the range.</div>' : ''}
     ${alerts.length ? `<div class="alerts">${alerts.join('')}</div>` : ''}
     <div class="grid g5" style="margin:16px 0">
-      <div class="kpi hl"><span>Viewing requests</span><b>${V.length}</b><small>created in this period</small></div>
-      <div class="kpi"><span>Acceptance rate</span><b>${accRate == null ? '—' : accRate + '%'}</b><small>${answered ? `${accepted} of ${answered} answered` : 'no answered requests'}</small></div>
-      <div class="kpi"><span>New listings</span><b>${NL.length}</b><small>${NL.filter(l => l.status === 'approved').length} approved · ${NL.filter(l => l.status === 'pending').length} pending</small></div>
-      <div class="kpi"><span>New users</span><b>${NU.length}</b><small>${NU.filter(u => u.role === 'student').length} students · ${NU.filter(u => u.role === 'landlord').length} landlords</small></div>
-      <div class="kpi"><span>Average rent (live)</span><b class="sm">${live.length ? ntd(avg) : '—'}</b><small>${live.length} live listings, right now</small></div>
+      <div class="kpi hl"><span>Viewing requests</span><b>${V.length}</b><small>created in this period</small><em class="fml">= count(requests created From…To)</em></div>
+      <div class="kpi"><span>Acceptance rate</span><b>${accRate == null ? '—' : accRate + '%'}</b><small>${answered ? `${accepted} of ${answered} answered` : 'no answered requests'}</small><em class="fml">= (accepted + completed) ÷ (accepted + completed + declined)</em></div>
+      <div class="kpi"><span>New listings</span><b>${NL.length}</b><small>${NL.filter(l => l.status === 'approved').length} approved · ${NL.filter(l => l.status === 'pending').length} pending</small><em class="fml">= count(listings created From…To)</em></div>
+      <div class="kpi"><span>New users</span><b>${NU.length}</b><small>${NU.filter(u => u.role === 'student').length} students · ${NU.filter(u => u.role === 'landlord').length} landlords</small><em class="fml">= count(accounts registered From…To)</em></div>
+      <div class="kpi"><span>Average rent (live)</span><b class="sm">${live.length ? ntd(avg) : '—'}</b><small>${live.length} live listings, right now</small><em class="fml">= Σ rent of approved listings ÷ their count</em></div>
     </div>
     <div class="card"><div class="row between"><h3 style="margin:0">Activity over time</h3><span class="small muted">per ${gran}</span></div>${bad ? emptyChart('Fix the date range to see the chart.') : lineChart(buckets, series)}
       ${dataTable(['Period', ...series.map(s => s.name)], buckets.map((b, i) => [b.title, ...series.map(s => s.values[i])]).filter(r => r.slice(1).some(Boolean)))}</div>
@@ -983,7 +1106,7 @@ route(/^\/admin$/, async (m, q) => {
   $('#dRef').onclick = () => render();
   bindTips(app); bindCrosshair(app);
   S.timer = setTimeout(() => { if (parseHash().path === '/admin' && !document.hidden) { const y = scrollY; render().then(() => scrollTo(0, y)); } }, 60e3);
-}, ['admin']);
+}, ADMINS);
 
 route(/^\/admin\/moderation$/, async () => {
   const { data: ls, error } = await sb.from('listings').select('*').eq('status', 'pending').order('updated_at', { ascending: true });
@@ -1003,7 +1126,7 @@ route(/^\/admin\/moderation$/, async () => {
   </section></div></div>`;
   $$('[data-ap]').forEach(b => b.onclick = async () => { b.disabled = true; const { error } = await sb.from('listings').update({ status: 'approved', admin_note: null }).eq('id', b.dataset.ap); if (error) { b.disabled = false; return toast(errMsg(error), 'bad'); } toast('Listing approved and published. The landlord was notified.', 'ok'); render(); });
   $$('[data-rj]').forEach(b => b.onclick = async () => { const r = await confirmBox('Reject listing', 'The landlord will see this note and can edit and resubmit.', 'Reject', true, { label: 'Reason for the landlord *', ph: 'e.g. Please add real photos and a full address.' }); if (r === null) return; if (!r) return toast('Please write a reason', 'bad'); const { error } = await sb.from('listings').update({ status: 'rejected', admin_note: r }).eq('id', b.dataset.rj); if (error) return toast(errMsg(error), 'bad'); toast('Listing rejected. The landlord was notified.'); render(); });
-}, ['admin']);
+}, ADMINS);
 
 route(/^\/admin\/listings$/, async (m, q) => {
   const st = q.get('status') || '', s = q.get('q') || '';
@@ -1012,19 +1135,20 @@ route(/^\/admin\/listings$/, async (m, q) => {
   const side = await adminSide('ls');
   const ls = all.filter(l => (!st || l.status === st) && (!s || (l.title + ' ' + l.landlord_name + ' ' + l.address).toLowerCase().includes(s.toLowerCase())));
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
-    <div class="row between"><div><h1 style="font-size:1.8rem">All listings</h1><p class="muted">${all.length} listings in the database.</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
+    <div class="row between"><div><h1 style="font-size:1.8rem">All listings</h1><p class="muted">${all.length} listings in your scope (${esc(isSuper() ? 'all districts' : (S.profile.admin_districts || []).join(', '))}), plus approved listings elsewhere. You can only change listings in your scope.</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
     <div class="row" style="margin:14px 0"><form id="sf" class="grow" style="max-width:340px"><input name="q" value="${esc(s)}" placeholder="Search title, landlord, address…"></form>
       <div class="seg">${[['', 'All'], ['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected'], ['archived', 'Archived']].map(([k, t]) => `<button class="${st === k ? 'on' : ''}" data-st="${k}">${t} (${k ? all.filter(l => l.status === k).length : all.length})</button>`).join('')}</div></div>
-    <div class="tbwrap"><table class="tb"><thead><tr><th>Listing</th><th>Rent</th><th>Status</th><th>Views</th><th>Updated</th><th>Actions</th></tr></thead><tbody>
-    ${ls.map(l => listingRow(l, l => `${l.status !== 'approved' ? `<button class="btn ok sm" data-set="approved" data-id="${l.id}">Approve</button>` : ''}${l.status === 'approved' ? `<button class="btn ghost sm" data-set="archived" data-id="${l.id}">Unpublish</button>` : ''}<a class="btn ghost sm" href="#/landlord/edit/${l.id}">Edit</a><button class="btn danger sm" data-del="${l.id}">Delete</button>`)).join('') || '<tr><td colspan="6"><div class="empty">No listings match.</div></td></tr>'}
+    <div class="tbwrap"><table class="tb"><thead><tr><th>Listing</th><th>Rent</th><th>District</th><th>Status</th><th>Views</th><th>Updated</th><th>Actions</th></tr></thead><tbody>
+    ${ls.map(l => listingRow(l, l => `${l.status !== 'approved' ? `<button class="btn ok sm" data-set="approved" data-id="${l.id}">Approve</button>` : ''}${l.status === 'approved' ? `<button class="btn ghost sm" data-set="archived" data-id="${l.id}">Unpublish</button>` : ''}<a class="btn ghost sm" href="#/landlord/edit/${l.id}">Edit</a><button class="btn danger sm" data-del="${l.id}">Delete</button>`)).join('') || '<tr><td colspan="7"><div class="empty">No listings match.</div></td></tr>'}
     </tbody></table></div></section></div></div>`;
   const go = p => { const u = new URLSearchParams({ status: st, q: s, ...p }); [...u.keys()].forEach(k => !u.get(k) && u.delete(k)); location.hash = '#/admin/listings' + (u.toString() ? '?' + u : ''); };
   $('#sf').onsubmit = e => { e.preventDefault(); go({ q: e.target.q.value.trim() }); };
   $$('[data-st]').forEach(b => b.onclick = () => go({ status: b.dataset.st }));
   $$('[data-set]').forEach(b => b.onclick = async () => { const { error } = await sb.from('listings').update({ status: b.dataset.set }).eq('id', b.dataset.id); if (error) return toast(errMsg(error), 'bad'); toast('Listing ' + b.dataset.set, 'ok'); render(); });
   $$('[data-del]').forEach(b => b.onclick = async () => { if (!(await confirmBox('Delete listing permanently?', 'This also deletes its viewing requests and favourites.', 'Delete', true))) return; const { error } = await sb.from('listings').delete().eq('id', b.dataset.del); if (error) return toast(errMsg(error), 'bad'); toast('Listing deleted'); render(); });
+  enhanceTable($('.tb', app), 'listings');
   $('#exp').onclick = () => csv('fujen-housing-listings.csv', [['id', 'title', 'type', 'status', 'price', 'deposit', 'district', 'address', 'distance_m', 'landlord', 'views', 'created_at'], ...ls.map(l => [l.id, l.title, l.type, l.status, l.price, l.deposit, l.district, l.address, l.distance_m, l.landlord_name, l.views, l.created_at])]);
-}, ['admin']);
+}, ADMINS);
 
 route(/^\/admin\/users$/, async (m, q) => {
   const rf = q.get('role') || '', s = q.get('q') || '';
@@ -1034,28 +1158,30 @@ route(/^\/admin\/users$/, async (m, q) => {
   const lc = {}; (ls || []).forEach(l => lc[l.landlord_id] = (lc[l.landlord_id] || 0) + 1);
   const rows = us.filter(u => (!rf || u.role === rf) && (!s || (u.full_name + ' ' + u.email).toLowerCase().includes(s.toLowerCase())));
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
-    <div class="row between"><div><h1 style="font-size:1.8rem">Users &amp; roles</h1><p class="muted">Change roles, verify landlords and suspend accounts. Changes apply immediately.</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
+    <div class="row between"><div><h1 style="font-size:1.8rem">${isSuper() ? 'Users &amp; roles' : 'Students &amp; landlords'}</h1><p class="muted">${isSuper() ? 'Change roles, assign Administrator districts, verify landlords and suspend accounts.' : 'Verify landlords and suspend student or landlord accounts. Role changes are reserved for the Super Admin.'}</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
     <div class="row" style="margin:14px 0"><form id="sf" class="grow" style="max-width:340px"><input name="q" value="${esc(s)}" placeholder="Search name or email…"></form>
-      <div class="seg">${[['', 'All'], ['student', 'Students'], ['landlord', 'Landlords'], ['admin', 'Admins']].map(([k, t]) => `<button class="${rf === k ? 'on' : ''}" data-rf="${k}">${t} (${k ? us.filter(u => u.role === k).length : us.length})</button>`).join('')}</div></div>
+      <div class="seg">${[['', 'All'], ['student', 'Students'], ['landlord', 'Landlords'], ...(isSuper() ? [['admin', 'Administrators'], ['applicant', 'Applicants']] : [])].map(([k, t]) => `<button class="${rf === k ? 'on' : ''}" data-rf="${k}">${t} (${k ? us.filter(u => u.role === k).length : us.length})</button>`).join('')}</div></div>
     <div class="tbwrap"><table class="tb"><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Landlord</th><th>Joined</th><th>Actions</th></tr></thead><tbody>
     ${rows.map(u => { const me = u.id === S.profile.id; return `<tr><td><div class="row" style="flex-wrap:nowrap"><div class="avatar sm">${esc(initials(u.full_name))}</div><div><b>${esc(u.full_name)}</b>${me ? ' <span class="tiny muted">(you)</span>' : ''}<div class="tiny muted">${esc(u.email)}${u.nationality ? ' · ' + esc(u.nationality) : ''}</div></div></div></td>
-      <td><select data-role="${u.id}" ${me ? 'disabled' : ''} style="width:auto;padding:6px 10px">${['student', 'landlord', 'admin'].map(r => `<option ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+      <td>${isSuper() && !me && !['super_admin', 'applicant'].includes(u.role) ? `<select data-role="${u.id}" style="width:auto;padding:6px 10px">${['student', 'landlord', 'admin'].map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${roleName(r)}</option>`).join('')}</select>` : chip(roleName(u.role), u.role === 'super_admin' ? 'accent' : 'gray')}${u.role === 'admin' ? `<div class="tiny muted">Scope: ${esc((u.admin_districts || []).join(', ') || 'none')}${isSuper() ? ` · <a href="javascript:void 0" data-scope="${u.id}">edit</a>` : ''}</div>` : ''}</td>
       <td>${u.is_active ? chip('Active', 'ok') : chip('Suspended', 'bad')}</td>
-      <td>${u.role === 'landlord' ? `${u.landlord_verified ? chip('✔ Verified', 'ok') : chip('Not verified', 'warn')}<div class="tiny muted">${lc[u.id] || 0} listing(s)</div>` : '<span class="muted">—</span>'}</td>
-      <td class="tiny muted">${fmtDate(u.created_at)}</td>
-      <td><div class="row" style="flex-wrap:nowrap">${u.role === 'landlord' ? `<button class="btn ${u.landlord_verified ? 'ghost' : 'soft'} sm" data-ver="${u.id}" data-v="${!u.landlord_verified}">${u.landlord_verified ? 'Unverify' : 'Verify'}</button>` : ''}${me ? '' : `<button class="btn ${u.is_active ? 'danger' : 'ok'} sm" data-act="${u.id}" data-v="${!u.is_active}">${u.is_active ? 'Suspend' : 'Reactivate'}</button>`}</div></td></tr>`; }).join('') || '<tr><td colspan="6"><div class="empty">No users match.</div></td></tr>'}
+      <td data-v="${u.role === 'landlord' ? (u.landlord_verified ? 2 : 1) : 0}">${u.role === 'landlord' ? `${u.landlord_verified ? chip('✔ Verified', 'ok') : chip('Not verified', 'warn')}<div class="tiny muted">${lc[u.id] || 0} listing(s)</div>` : '<span class="muted">—</span>'}</td>
+      <td class="tiny muted" data-v="${esc(u.created_at)}">${fmtDate(u.created_at)}</td>
+      <td><div class="row" style="flex-wrap:nowrap">${u.role === 'landlord' ? `<button class="btn ${u.landlord_verified ? 'ghost' : 'soft'} sm" data-ver="${u.id}" data-v="${!u.landlord_verified}">${u.landlord_verified ? 'Unverify' : 'Verify'}</button>` : ''}${me || u.role === 'super_admin' ? '' : `<button class="btn ${u.is_active ? 'danger' : 'ok'} sm" data-act="${u.id}" data-v="${!u.is_active}">${u.is_active ? 'Suspend' : 'Reactivate'}</button>`}</div></td></tr>`; }).join('') || '<tr><td colspan="6"><div class="empty">No users match.</div></td></tr>'}
     </tbody></table></div>
-    <div class="note brand" style="margin-top:14px">Permissions are enforced in the database with Row Level Security, not only in the interface: a student cannot publish, a landlord cannot approve, and nobody except an admin can change roles.</div>
+    <div class="note brand" style="margin-top:14px">Permissions are enforced in the database with Row Level Security, not only in the interface: a student cannot publish, a landlord cannot approve, an Administrator only sees students and landlords and cannot change roles, and only the Super Admin can change roles, approve Administrators and assign their districts.</div>
   </section></div></div>`;
   const go = p => { const u = new URLSearchParams({ role: rf, q: s, ...p }); [...u.keys()].forEach(k => !u.get(k) && u.delete(k)); location.hash = '#/admin/users' + (u.toString() ? '?' + u : ''); };
   $('#sf').onsubmit = e => { e.preventDefault(); go({ q: e.target.q.value.trim() }); };
   $$('[data-rf]').forEach(b => b.onclick = () => go({ role: b.dataset.rf }));
   const upd = async (id, patch, msg) => { const { error } = await sb.from('profiles').update(patch).eq('id', id); if (error) return toast(errMsg(error), 'bad'); toast(msg, 'ok'); render(); };
-  $$('[data-role]').forEach(s2 => s2.onchange = async () => { const u = us.find(x => x.id === s2.dataset.role); if (!(await confirmBox('Change role?', `${u.full_name} will become ${s2.value}.`, 'Change role'))) { s2.value = u.role; return; } upd(u.id, { role: s2.value }, 'Role updated'); });
+  $$('[data-role]').forEach(s2 => s2.onchange = async () => { const u = us.find(x => x.id === s2.dataset.role); if (!(await confirmBox('Change role?', `${u.full_name} will become ${roleName(s2.value)}.${s2.value === 'admin' ? ' New Administrators get the Xinzhuang district; you can change it afterwards.' : ''}`, 'Change role'))) { s2.value = u.role; return; } upd(u.id, { role: s2.value }, 'Role updated'); });
+  $$('[data-scope]').forEach(a => a.onclick = () => scopeDialog(us.find(x => x.id === a.dataset.scope)));
+  enhanceTable($('.tb', app), 'users');
   $$('[data-ver]').forEach(b => b.onclick = () => upd(b.dataset.ver, { landlord_verified: b.dataset.v === 'true' }, b.dataset.v === 'true' ? 'Landlord verified ✔' : 'Verification removed'));
   $$('[data-act]').forEach(b => b.onclick = async () => { const on = b.dataset.v === 'true'; if (!on && !(await confirmBox('Suspend this account?', 'The user will not be able to log in or use the platform.', 'Suspend', true))) return; upd(b.dataset.act, { is_active: on }, on ? 'Account reactivated' : 'Account suspended'); });
   $('#exp').onclick = () => csv('fujen-housing-users.csv', [['name', 'email', 'role', 'active', 'verified', 'nationality', 'phone', 'joined'], ...rows.map(u => [u.full_name, u.email, u.role, u.is_active, u.landlord_verified, u.nationality, u.phone, u.created_at])]);
-}, ['admin']);
+}, ADMINS);
 
 route(/^\/admin\/viewings$/, async (m, q) => {
   const st = q.get('status') || '';
@@ -1064,35 +1190,81 @@ route(/^\/admin\/viewings$/, async (m, q) => {
   const side = await adminSide('vw');
   const rows = vs.filter(v => !st || v.status === st);
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
-    <div class="row between"><div><h1 style="font-size:1.8rem">Viewing requests</h1><p class="muted">Every visit requested on the platform.</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
+    <div class="row between"><div><h1 style="font-size:1.8rem">Viewing requests</h1><p class="muted">Viewing requests for listings in your scope.</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
     <div class="seg" style="margin:14px 0">${[['', 'All'], ['pending', 'Pending'], ['accepted', 'Accepted'], ['completed', 'Completed'], ['declined', 'Declined'], ['cancelled', 'Cancelled']].map(([k, t]) => `<button class="${st === k ? 'on' : ''}" onclick="location.hash='#/admin/viewings${k ? '?status=' + k : ''}'">${t} (${k ? vs.filter(v => v.status === k).length : vs.length})</button>`).join('')}</div>
     <div class="tbwrap"><table class="tb"><thead><tr><th>#</th><th>Listing</th><th>Student</th><th>Landlord</th><th>Date</th><th>Status</th><th></th></tr></thead><tbody>
-    ${rows.map(v => `<tr><td class="tiny muted">${v.id}</td><td><a href="#/listing/${v.listing?.id}">${esc(v.listing?.title || '—')}</a></td><td>${esc(v.student?.full_name)}<div class="tiny muted">${esc(v.student?.email)}</div></td><td>${esc(v.landlord?.full_name)}</td><td class="small">${fmtDT(v.confirmed_at || v.preferred_at)}</td><td>${statusChip(v.status, VSTATUS)}</td><td>${['pending', 'accepted'].includes(v.status) ? `<button class="btn danger sm" data-cx="${v.id}">Cancel</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">No requests.</div></td></tr>'}
+    ${rows.map(v => `<tr><td class="tiny muted">${v.id}</td><td><a href="#/listing/${v.listing?.id}">${esc(v.listing?.title || '—')}</a></td><td>${esc(v.student?.full_name)}<div class="tiny muted">${esc(v.student?.email)}</div></td><td>${esc(v.landlord?.full_name)}</td><td class="small" data-v="${esc(v.confirmed_at || v.preferred_at)}">${fmtDT(v.confirmed_at || v.preferred_at)}</td><td>${statusChip(v.status, VSTATUS)}</td><td>${['pending', 'accepted'].includes(v.status) ? `<button class="btn danger sm" data-cx="${v.id}">Cancel</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">No requests.</div></td></tr>'}
     </tbody></table></div></section></div></div>`;
+  enhanceTable($('.tb', app), 'viewings');
   $$('[data-cx]').forEach(b => b.onclick = async () => { if (!(await confirmBox('Cancel this viewing?', 'Use this for disputes or suspicious requests. The landlord is notified.', 'Cancel viewing', true))) return; const { error } = await sb.from('viewings').update({ status: 'cancelled' }).eq('id', b.dataset.cx); if (error) return toast(errMsg(error), 'bad'); toast('Viewing cancelled'); render(); });
   $('#exp').onclick = () => csv('fujen-housing-viewings.csv', [['id', 'listing', 'student', 'student_email', 'landlord', 'date', 'status', 'created_at'], ...rows.map(v => [v.id, v.listing?.title, v.student?.full_name, v.student?.email, v.landlord?.full_name, v.confirmed_at || v.preferred_at, v.status, v.created_at])]);
-}, ['admin']);
+}, ADMINS);
 
 route(/^\/admin\/activity$/, async () => {
   const { data: log, error } = await sb.from('activity_log').select('*').order('created_at', { ascending: false }).limit(200);
   if (error) throw error;
   const side = await adminSide('log');
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
-    <h1 style="font-size:1.8rem">Activity log</h1><p class="muted">Automatic audit trail written by the database (last 200 events).</p>
-    <div class="tbwrap" style="margin-top:16px"><table class="tb"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th></tr></thead><tbody>
-    ${log.map(a => `<tr><td class="tiny muted" style="white-space:nowrap">${fmtDT(a.created_at)}</td><td class="small">${esc(a.actor_name || 'System')}</td><td><span class="chip gray">${esc(a.action)}</span></td><td class="small">${esc(a.target || '')}</td><td class="small muted">${esc(a.details || '')}</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">No events yet.</div></td></tr>'}
+    <div class="row between"><div><h1 style="font-size:1.8rem">${isSuper() ? 'Audit trail' : 'My activity'}</h1><p class="muted">${isSuper() ? 'Written automatically by the database: who did what, to which record, when, and the values before and after (last 200 events).' : 'Your own actions. The full audit trail is visible to the Super Admin only.'}</p></div><button class="btn ghost" id="exp">⬇ Export CSV</button></div>
+    <div class="tbwrap" style="margin-top:16px"><table class="tb"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Details</th><th>Before → After</th></tr></thead><tbody>
+    ${log.map(a => `<tr><td class="tiny muted" style="white-space:nowrap" data-v="${esc(a.created_at)}">${fmtDT(a.created_at)}</td><td class="small">${esc(a.actor_name || 'System')}</td><td><span class="chip gray">${esc(a.action)}</span></td><td class="small">${esc(a.target || '')}</td><td class="small muted">${esc((a.details || '').slice(0, 120))}</td><td class="small">${diffHTML(a.before_data, a.after_data)}</td></tr>`).join('') || '<tr><td colspan="6"><div class="empty">No events yet.</div></td></tr>'}
     </tbody></table></div></section></div></div>`;
-}, ['admin']);
+  enhanceTable($('.tb', app), 'audit');
+  $('#exp').onclick = () => csv('fujen-housing-audit-trail.csv', [['created_at', 'actor', 'action', 'target', 'details', 'before', 'after'], ...log.map(a => [a.created_at, a.actor_name, a.action, a.target, a.details, JSON.stringify(a.before_data || ''), JSON.stringify(a.after_data || '')])]);
+}, ADMINS);
+
+function scopeDialog(u, onDone) {
+  const dl = modal(`<div style="padding:22px"><h3>Districts for ${esc(u.full_name)}</h3><p class="small muted">The Administrator can only see and change listings and viewings in these districts.</p>
+    <div class="stack" style="gap:4px">${DISTRICTS.map(d => `<label class="check"><input type="checkbox" value="${d}" ${(u.admin_districts || []).includes(d) ? 'checked' : ''}> ${d}</label>`).join('')}</div>
+    <div class="row" style="margin-top:14px"><button class="btn" id="scOk">Save scope</button><button class="btn ghost" id="scNo">Cancel</button></div></div>`);
+  $('#scNo').onclick = () => dl.close();
+  $('#scOk').onclick = async () => { const ds = $$('input:checked', dl).map(i => i.value); if (!ds.length) return toast('Choose at least one district', 'bad'); const { error } = await sb.from('profiles').update({ admin_districts: ds }).eq('id', u.id); if (error) return toast(errMsg(error), 'bad'); dl.close(); toast('Scope updated', 'ok'); onDone ? onDone() : render(); };
+}
+route(/^\/admin\/applications$/, async () => {
+  const { data: ps, error } = await sb.from('profiles').select('*').neq('admin_status', 'none').order('admin_applied_at', { ascending: false, nullsFirst: false });
+  if (error) throw error;
+  const side = await adminSide('ap');
+  const pend = ps.filter(p => p.admin_status === 'pending'), done = ps.filter(p => p.admin_status !== 'pending' && p.role !== 'super_admin');
+  app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
+    <h1 style="font-size:1.8rem">Administrator applications</h1><p class="muted">Only the Super Admin sees this page. Applicants stay <b>pending</b> and cannot open the back office until you approve them. Every decision is written to the audit trail.</p>
+    <div class="stack" style="margin-top:16px">${pend.map(p => `<div class="card"><div class="req" style="grid-template-columns:1fr 260px">
+      <div><div class="row">${statusChip('pending', LSTATUS)}<span class="tiny muted">applied ${p.admin_applied_at ? ago(p.admin_applied_at) : ''} · current role: ${esc(roleName(p.role))}</span></div>
+        <h3 style="margin:8px 0 2px">${esc(p.full_name)}</h3><div class="small muted">${esc(p.email)}${p.nationality ? ' · ' + esc(p.nationality) : ''}</div>
+        <p class="small" style="margin:8px 0 0"><b>Reason:</b> ${esc(p.admin_reason || '—')}</p></div>
+      <div class="stack"><div class="small"><b>Assign districts</b></div><div class="seg dpick" data-u="${p.id}">${DISTRICTS.map(d => `<button type="button" class="${d === 'Xinzhuang' ? 'on' : ''}" data-d="${d}">${d}</button>`).join('')}</div>
+        <button class="btn ok block" data-apv="${p.id}">Approve as Administrator</button><button class="btn danger block" data-rej="${p.id}">Reject</button></div></div></div>`).join('') || `<div class="card empty"><div class="e">📭</div><h3>No pending applications</h3><p>New applicants register as "Housing office staff" or apply from their profile.</p></div>`}</div>
+    <h3 style="margin-top:28px">Decided applications</h3>
+    <div class="tbwrap"><table class="tb"><thead><tr><th>User</th><th>Decision</th><th>Role now</th><th>Scope</th></tr></thead><tbody>
+    ${done.map(p => `<tr><td><b>${esc(p.full_name)}</b><div class="tiny muted">${esc(p.email)}</div></td><td>${statusChip(p.admin_status, { approved: 'ok', rejected: 'bad' })}</td><td>${esc(roleName(p.role))}</td><td class="small">${esc((p.admin_districts || []).join(', ') || '—')}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty small">None yet.</div></td></tr>'}</tbody></table></div>
+  </section></div></div>`;
+  $$('.dpick button').forEach(b => b.onclick = () => b.classList.toggle('on'));
+  $$('[data-apv]').forEach(b => b.onclick = async () => {
+    const ds = $$(`.dpick[data-u="${b.dataset.apv}"] button.on`).map(x => x.dataset.d); if (!ds.length) return toast('Choose at least one district', 'bad');
+    b.disabled = true; const { error } = await sb.from('profiles').update({ role: 'admin', admin_districts: ds }).eq('id', b.dataset.apv);
+    if (error) { b.disabled = false; return toast(errMsg(error), 'bad'); } toast('Approved. The new Administrator was notified.', 'ok'); render(); });
+  $$('[data-rej]').forEach(b => b.onclick = async () => { if (!(await confirmBox('Reject this application?', 'The applicant keeps their account but gets no back-office access.', 'Reject', true))) return;
+    const { error } = await sb.from('profiles').update({ admin_status: 'rejected' }).eq('id', b.dataset.rej); if (error) return toast(errMsg(error), 'bad'); toast('Application rejected'); render(); });
+}, ['super_admin']);
+
+function diffHTML(b, a) {
+  if (!a && !b) return '<span class="muted">—</span>';
+  const keys = [...new Set([...Object.keys(b || {}), ...Object.keys(a || {})])].filter(k => k !== 'photos' || true);
+  const show = v => v == null ? '∅' : typeof v === 'string' ? (v.length > 40 ? v.slice(0, 40) + '…' : v) : Array.isArray(v) ? (v.length > 3 ? v.length + ' items' : v.join(', ')) : String(v);
+  return keys.map(k => `<div class="diff"><b>${esc(k)}</b>: ${b && k in b ? `<span class="old">${esc(show(b[k]))}</span> → ` : ''}<span class="new">${esc(show(a?.[k]))}</span></div>`).join('');
+}
 
 /* ---------- About / project ---------- */
 route(/^\/about$/, async () => {
   const Y = '<span class="yes">✓</span>', N = '<span class="no">—</span>';
   const perm = [
-    ['Browse & search approved listings', Y, Y, Y, Y], ['View listing details & map', Y, Y, Y, Y], ['Create an account', Y, '', '', ''],
-    ['Save favourite homes', N, Y, N, N], ['Request a viewing', N, Y, N, N], ['Track / cancel own requests', N, Y, N, Y],
-    ['Publish & edit own listings', N, N, Y, Y], ['Accept / decline viewing requests', N, N, Y, N], ['See student contact after request', N, N, Y, Y],
-    ['Approve / reject listings', N, N, N, Y], ['Verify landlords', N, N, N, Y], ['Change user roles / suspend users', N, N, N, Y],
-    ['See rents in my currency & what\'s nearby', Y, Y, Y, Y], ['Dashboard (KPIs, charts, date filter), CSV export', N, N, N, Y], ['Activity log', N, N, N, Y]].map(r => r.map(c => c === '' ? Y : c));
+    ['Data scope', 'Public listings', 'Own', 'Own listings & their requests', 'Assigned districts', 'All'],
+    ['Browse & search approved listings, map, Google Maps, rents in my currency', Y, Y, Y, Y, Y], ['Create an account (student, landlord, staff applicant)', Y, N, N, N, N],
+    ['Save favourite homes, request & cancel viewings', N, Y, N, N, N], ['Publish & edit own listings (go to review)', N, N, Y, N, N],
+    ['Accept / decline / complete viewing requests', N, N, Y, N, N], ['See student contact after accepting', N, N, Y, N, Y],
+    ['Apply for Administrator role', N, Y, Y, N, N], ['Moderate listings (approve / reject / edit / delete)', N, N, N, 'In scope', Y], ['Cancel viewings (disputes)', N, N, N, 'In scope', Y],
+    ['Verify landlords, suspend students & landlords', N, N, N, Y, Y], ['Dashboard (KPIs, charts, date filter), CSV export', N, N, N, 'In scope', Y],
+    ['Approve / reject Administrator applications', N, N, N, N, Y], ['Change roles, assign Administrator districts', N, N, N, N, Y], ['Suspend Administrators', N, N, N, N, Y],
+    ['Full audit trail (before / after values)', N, N, N, 'Own actions', Y], ['Change own role / elevate privileges', N, N, N, N, N]];
   app.innerHTML = `<div class="wrap" style="padding-bottom:60px">
     <div class="page-head"><div class="kicker">Project overview</div><h1>How Fu Jen Housing works</h1><p>Product concept, users, requirements, roles, workflow and data design.</p></div>
     <div class="grid g2" style="margin-top:22px">
@@ -1102,19 +1274,19 @@ route(/^\/about$/, async () => {
     <div class="card" style="margin-top:20px"><h3>🧭 Main workflow (end to end)</h3>
       <div class="flow" style="margin-top:12px"><span class="n l">🏠 Landlord publishes listing</span><span class="ar">→</span><span class="n a">🛡️ Admin reviews &amp; approves</span><span class="ar">→</span><span class="n s">🎓 Student searches &amp; filters</span><span class="ar">→</span><span class="n s">🎓 Student requests viewing</span><span class="ar">→</span><span class="n l">🏠 Landlord accepts / declines</span><span class="ar">→</span><span class="n s">🎓 Student sees status + contact</span><span class="ar">→</span><span class="n l">🏠 Landlord marks visited</span></div>
       <p class="small muted" style="margin-top:12px">Each step creates an in-app notification for the next person and an entry in the admin activity log.</p></div>
-    <div class="card" style="margin-top:20px" id="roles"><h3>🔐 Roles &amp; permissions</h3><p class="small muted">Enforced in the database with Supabase Row Level Security and triggers, not only hidden in the interface.</p>
-      <div class="tbwrap"><table class="tb perm"><thead><tr><th>Function</th><th>Visitor</th><th>Student</th><th>Landlord</th><th>Admin</th></tr></thead><tbody>${perm.map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
+    <div class="card" style="margin-top:20px" id="roles"><h3>🔐 Roles &amp; permissions</h3><p class="small muted">Enforced in the database with Supabase Row Level Security and triggers, not only hidden in the interface. An Administrator applies, stays <b>pending</b> (no back-office access) until the Super Admin approves, and then only sees listings and viewings of the districts assigned to them. Nobody can change their own role.</p>
+      <div class="tbwrap"><table class="tb perm"><thead><tr><th>Function</th><th>Visitor</th><th>Student<div class="tiny muted">Role A</div></th><th>Landlord<div class="tiny muted">Role B</div></th><th>Administrator</th><th>Super Admin</th></tr></thead><tbody>${perm.map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
     <div class="grid g2" style="margin-top:20px">
-      <div class="card"><h3>✅ Requirements &amp; MVP scope</h3><p><b>Must-have (built):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Search with filters (type, price, distance, district, English, utilities, gender) + map view</li><li>Listing details with gallery and map</li><li>Registration &amp; login with roles (student / landlord / admin)</li><li>Landlord listing form with photo upload and map pin</li><li>Viewing request form and status tracking</li><li>Admin moderation and user management</li><li>Management dashboard: 5 KPIs, line, pie and bar charts, start/end date filter (admin only)</li><li>Live rent conversion to the student's home currency (Frankfurter API)</li><li>"What's nearby" for each home: MRT, bus, shops, food, clinics (OpenStreetMap / Overpass API)</li><li>Notifications and activity log</li></ul>
-        <p><b>Nice-to-have (next):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Chinese / English interface toggle</li><li>Reviews of landlords after a stay</li><li>In-app chat between student and landlord</li><li>Email notifications and roommate matching</li></ul></div>
+      <div class="card"><h3>✅ Requirements &amp; MVP scope</h3><p><b>Must-have (built):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Search with filters (type, price, distance, district, English, utilities, gender) + map view</li><li>Listing details with gallery and map</li><li>Registration &amp; login with roles (student / landlord / admin)</li><li>Landlord listing form with photo upload and map pin</li><li>Viewing request form and status tracking</li><li>Admin moderation and user management</li><li>Management dashboard: 5 KPIs, line, pie and bar charts, start/end date filter (admin only)</li><li>Live rent conversion to the student's home currency (Frankfurter API)</li><li>"What's nearby" for each home: MRT, bus, shops, food, clinics (OpenStreetMap / Overpass API)</li><li>Bilingual interface (EN / 中文) with Chinese listing content stored in the database</li><li>Super Admin, Administrator applications (pending → approved) and district scopes</li><li>Password rules, show/hide, confirmation and Forgot password</li><li>Notifications and audit trail with before/after values</li></ul>
+        <p><b>Nice-to-have (next):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Full Chinese translation of all back-office texts</li><li>Reviews of landlords after a stay</li><li>In-app chat between student and landlord</li><li>Email notifications and roommate matching</li></ul></div>
       <div class="card"><h3>🗄️ Data &amp; system design</h3><p class="small"><b>Front end:</b> static HTML/CSS/JS single-page app on Vercel (deployed from GitHub).<br><b>Back end:</b> Supabase (PostgreSQL, Auth, Storage for photos, Row Level Security).</p>
         <div class="tbwrap"><table class="tb"><thead><tr><th>Table</th><th>Main fields</th></tr></thead><tbody>
-          <tr><td><code>profiles</code></td><td class="small">id, full_name, email, role, phone, nationality, is_active, landlord_verified</td></tr>
-          <tr><td><code>listings</code></td><td class="small">landlord_id, title, type, price, deposit, district, address, distance_m, lat/lng, amenities[], photos[], status, admin_note, views</td></tr>
+          <tr><td><code>profiles</code></td><td class="small">id, full_name, email, role (student / landlord / applicant / admin / super_admin), admin_status, admin_districts[], is_active, landlord_verified</td></tr>
+          <tr><td><code>listings</code></td><td class="small">landlord_id, title, title_zh, description, description_zh, type, price, deposit, district, address, distance_m, lat/lng, amenities[], photos[], status, admin_note, views</td></tr>
           <tr><td><code>viewings</code></td><td class="small">listing_id, student_id, landlord_id, preferred_at, alt_at, message, status, landlord_reply, confirmed_at</td></tr>
           <tr><td><code>favorites</code></td><td class="small">student_id, listing_id</td></tr>
           <tr><td><code>notifications</code></td><td class="small">user_id, title, body, link, is_read</td></tr>
-          <tr><td><code>activity_log</code></td><td class="small">actor, action, target, details, created_at</td></tr></tbody></table></div>
+          <tr><td><code>activity_log</code></td><td class="small">actor, action, target, details, before_data, after_data, created_at</td></tr></tbody></table></div>
         <p class="small muted" style="margin-top:10px">Statuses: listing <code>pending → approved / rejected → archived</code>; viewing <code>pending → accepted / declined → completed</code> (or <code>cancelled</code>).</p></div>
     </div>
     <div class="card" style="margin-top:20px" id="apis"><h3>🔌 External APIs</h3><p class="small muted">Both are free and keyless, called from the browser with a timeout, a loading state, an error message with Retry, and a cache.</p>
@@ -1126,7 +1298,7 @@ route(/^\/about$/, async () => {
       <div><b>Public</b><br>Home · Search (grid/map) · Listing detail · How it works · Log in · Sign up</div>
       <div><b>Student</b><br>My viewings · Saved homes · Profile</div>
       <div><b>Landlord</b><br>Overview · My listings · New/Edit listing · Viewing requests · Profile</div>
-      <div><b>Admin (back office)</b><br>Dashboard · Moderation queue · All listings · Users &amp; roles · Viewings · Activity log</div></div></div>
+      <div><b>Admin (back office)</b><br>Dashboard · Moderation queue · All listings · Users &amp; roles · Viewings · Admin applications (Super Admin) · Audit trail</div></div></div>
     <div class="card" style="margin-top:20px"><h3>🎨 Key UI/UX decisions</h3><ul class="small" style="color:var(--ink-2);margin:0">
       <li><b>Walking minutes instead of metres:</b> students think in "how long to class", so cards show "🚶 5 min to campus".</li>
       <li><b>Buttons and dropdowns instead of free text for filters</b> (type, distance, budget) so results are always valid and one tap away.</li>
@@ -1139,9 +1311,12 @@ route(/^\/about$/, async () => {
 
 /* ---------- boot ---------- */
 window.addEventListener('hashchange', render);
-sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.profile = null; renderChrome(); } });
+S.recovery = /type=recovery/.test(location.hash);
+sb.auth.onAuthStateChange((ev, session) => { if (ev === 'SIGNED_OUT') { S.profile = null; renderChrome(); } if (ev === 'PASSWORD_RECOVERY') { S.recovery = true; S.session = session; setTimeout(() => { location.hash = '#/reset'; }, 0); } });
 (async () => {
+  i18n(document.body);
   try { await loadProfile(); await loadNotifs(); } catch (e) { console.error(e); }
+  if (S.recovery || /access_token=|error_description=/.test(location.hash)) { const err = /error_description=([^&]+)/.exec(location.hash); history.replaceState(null, '', location.pathname + (S.recovery ? '#/reset' : '#/forgot')); if (err) toast(decodeURIComponent(err[1].replace(/\+/g, ' ')), 'bad'); }
   render();
   loadFx();
   setInterval(async () => { if (S.profile) { await loadNotifs(); const open = $('#bellDd') && !$('#bellDd').hidden; if (!open) renderChrome(); } }, 20000);
