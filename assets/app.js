@@ -44,6 +44,141 @@ const localDT = d => { const x = new Date(d); x.setMinutes(x.getMinutes() - x.ge
 function toast(msg, kind = '') { const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg; $('#toasts').append(t); setTimeout(() => t.remove(), 4200); }
 function errMsg(e) { const m = e?.message || String(e); if (/row-level security|permission denied/i.test(m)) return 'You do not have permission to do that.'; return m.replace(/^.*?ERROR:\s*/, ''); }
 
+/* ================= EXTERNAL APIs ================= */
+/* Both are keyless and called from the browser with the same fetch() pipeline:
+   send request -> check response.ok -> parse JSON -> render -> catch errors (finally: leave the loading state).
+   Each call has a timeout, a visible loading state, an error state with Retry, and a cache + refresh strategy. */
+async function fetchJSON(url, opts = {}, ms = 12000) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { ...opts, signal: ctl.signal });                 // 1-2. send request, receive response
+    if (!r.ok) throw new Error(r.status === 429 ? 'too many requests, try again in a minute' : 'HTTP ' + r.status); // 3. check response.ok
+    return await r.json();                                                        // 4. parse JSON
+  } catch (e) { throw e.name === 'AbortError' ? new Error('the request timed out') : (/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? new Error('no connection to the service') : e); }
+  finally { clearTimeout(timer); }
+}
+const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage full or blocked */ } };
+const hm = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
+/* ---------- API 1: live exchange rates (Frankfurter) ----------
+   Value: international students budget in their home currency, so every NT$ rent also shows "≈ USD 450".
+   Request:  GET https://api.frankfurter.dev/v2/rates?base=TWD&quotes=USD,EUR,...
+   Response: [{ date: "YYYY-MM-DD", base: "TWD", quote: "USD", rate: 0.0312 }, ...]
+   Refresh:  reference rates are published once or a few times a day, so they are cached in localStorage
+             for 60 minutes and re-fetched automatically after that; "Refresh" forces a new request. */
+const FX_URL = 'https://api.frankfurter.dev/v2/rates', FX_MS = 3600e3, FX_STALE_DAYS = 4;
+const FX_Q = ['USD', 'EUR', 'GBP', 'JPY', 'KRW', 'CNY', 'HKD', 'SGD', 'MYR', 'THB', 'VND', 'IDR', 'PHP', 'INR', 'AUD', 'CAD', 'MXN', 'BRL', 'CHF'];
+const FX = { cur: '', rates: null, dates: {}, at: 0, state: 'idle', err: '' };
+(() => { FX.cur = localStorage.getItem('fjh_cur') || ''; const c = lsGet('fjh_fx'); if (c?.rates && c.at) Object.assign(FX, { rates: c.rates, dates: c.dates || {}, at: c.at, state: 'ok' }); })();
+function fxFmt(n, cur) { try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'code', maximumFractionDigits: n >= 100 ? 0 : 2 }).format(n); } catch { return cur + ' ' + n.toFixed(2); } }
+const fxText = ntdAmount => { const r = FX.cur && FX.rates?.[FX.cur]; return r ? '≈ ' + fxFmt(Number(ntdAmount) * r, FX.cur) : ''; };
+const fxSpan = ntdAmount => `<span class="fx" data-ntd="${Number(ntdAmount) || 0}">${esc(fxText(ntdAmount))}</span>`;
+async function loadFx(force = false) {
+  if (FX.state === 'loading' || !FX.cur) return;
+  if (!force && FX.rates && Date.now() - FX.at < FX_MS) return;
+  FX.state = 'loading'; paintFx();
+  try {
+    const j = await fetchJSON(`${FX_URL}?base=TWD&quotes=${FX_Q.join(',')}`, {}, 10000);
+    if (!Array.isArray(j)) throw new Error('unexpected response format');
+    const rates = {}, dates = {};
+    j.forEach(x => { if (x?.base === 'TWD' && typeof x.quote === 'string' && Number(x.rate) > 0) { rates[x.quote] = Number(x.rate); dates[x.quote] = x.date; } });
+    if (!Object.keys(rates).length) throw new Error('no rates in the response');
+    Object.assign(FX, { rates, dates, at: Date.now(), state: 'ok', err: '' });
+    lsSet('fjh_fx', { rates, dates, at: FX.at });
+  } catch (e) { FX.state = 'error'; FX.err = e.message || String(e); }               // 6. catch errors
+  finally { paintFx(); }                                                             // 5. render (always leaves the loading state)
+}
+function fxStatus() {
+  if (!FX.cur) return '<span class="muted">Rents are in NT$ (New Taiwan dollars). Pick your currency to see a live estimate.</span>';
+  if (FX.state === 'loading' && !FX.rates) return '<span class="fxload"><span class="spin xs"></span> Fetching live exchange rates…</span>';
+  if (FX.state === 'error' && !FX.rates) return `<span class="fxerr">⚠ Exchange rates are unavailable right now (${esc(FX.err)}). Rents are shown in NT$ only.</span> <button type="button" class="btn ghost sm" data-fxretry>Retry</button>`;
+  const r = FX.rates?.[FX.cur]; if (!r) return `<span class="fxerr">No rate available for ${esc(FX.cur)}.</span>`;
+  const d = FX.dates[FX.cur], age = d ? Math.floor((Date.now() - new Date(d + 'T00:00:00Z')) / 864e5) : null;
+  const stale = (age != null && age > FX_STALE_DAYS) || Date.now() - FX.at > 2 * FX_MS;
+  return `<span><b>NT$ 10,000 ≈ ${esc(fxFmt(10000 * r, FX.cur))}</b> · rate of ${esc(fmtDate(d))} · fetched ${hm(FX.at)}, auto-updates every 60 min</span>
+    ${FX.state === 'loading' ? '<span class="fxload"><span class="spin xs"></span> Updating…</span>' : `<button type="button" class="btn ghost sm" data-fxretry>↻ Refresh</button>`}
+    ${FX.state === 'error' ? `<span class="fxerr">⚠ Could not update (${esc(FX.err)}); showing the last rates.</span>` : ''}
+    ${stale ? '<span class="fxerr">⚠ These rates may be out of date.</span>' : ''}`;
+}
+const fxBar = () => `<div class="fxbar" role="status" aria-live="polite"><label class="fxpick">💱 <select class="fxsel" aria-label="Show rents also in"><option value="">NT$ only</option>${FX_Q.map(c => `<option value="${c}" ${FX.cur === c ? 'selected' : ''}>Also show ${c}</option>`).join('')}</select></label><span class="fxstat">${fxStatus()}</span><span class="tiny muted fxsrc">Live rates: Frankfurter API · estimate only, rent is paid in NT$</span></div>`;
+function paintFx() {
+  $$('[data-ntd]').forEach(s => { s.textContent = fxText(s.dataset.ntd); });
+  $$('.fxstat').forEach(s => { s.innerHTML = fxStatus(); });
+  $$('.fxsel').forEach(s => { s.value = FX.cur; });
+}
+document.addEventListener('change', e => { if (!e.target.matches('.fxsel')) return; FX.cur = e.target.value; localStorage.setItem('fjh_cur', FX.cur); paintFx(); loadFx(); });
+document.addEventListener('click', e => { if (e.target.closest('[data-fxretry]')) { e.stopPropagation(); loadFx(true); } }, true);
+setInterval(() => loadFx(), 5 * 60e3); // checks every 5 min; only fetches when the cached rates are older than 60 min
+
+/* ---------- API 2: what's nearby (OpenStreetMap via the Overpass API) ----------
+   Value: students who don't know Xinzhuang see the MRT, bus stops, convenience stores, supermarkets,
+          food and clinics around each home, with the walking time to the nearest one.
+   Request:  POST https://overpass-api.de/api/interpreter  (body: data=<Overpass QL query around the listing's lat/lng>)
+   Response: { elements: [{ type, id, lat, lon | center, tags: { name, shop, amenity, ... } }, ...] }
+   Refresh:  shops and stations change slowly, so results are cached per listing for 24 hours;
+             "Refresh" forces a new request. A second public Overpass server is used if the first one fails. */
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const NEAR_TTL = 24 * 3600e3;
+const NEAR_CATS = [
+  { k: 'mrt', icon: '🚇', label: 'MRT / train station', r: 1500, q: 'nwr(around:R,P)[railway=station];', t: x => x.railway === 'station' },
+  { k: 'bus', icon: '🚌', label: 'Bus stops', r: 400, q: 'node(around:R,P)[highway=bus_stop];', t: x => x.highway === 'bus_stop' },
+  { k: 'conv', icon: '🏪', label: 'Convenience stores', r: 500, q: 'nwr(around:R,P)[shop=convenience];', t: x => x.shop === 'convenience' },
+  { k: 'super', icon: '🛒', label: 'Supermarkets', r: 1000, q: 'nwr(around:R,P)[shop=supermarket];', t: x => x.shop === 'supermarket' },
+  { k: 'food', icon: '🍜', label: 'Restaurants & cafés', r: 500, q: 'nwr(around:R,P)[amenity~"^(restaurant|fast_food|cafe)$"];', t: x => /^(restaurant|fast_food|cafe)$/.test(x.amenity || '') },
+  { k: 'health', icon: '🏥', label: 'Clinics & pharmacies', r: 1000, q: 'nwr(around:R,P)[amenity~"^(hospital|clinic|doctors|pharmacy)$"];', t: x => /^(hospital|clinic|doctors|pharmacy)$/.test(x.amenity || '') },
+  { k: 'laundry', icon: '🧺', label: 'Laundromats', r: 800, q: 'nwr(around:R,P)[shop~"^(laundry|dry_cleaning)$"];', t: x => /^(laundry|dry_cleaning)$/.test(x.shop || '') }
+];
+async function fetchNearby(lat, lng) {
+  const P = `${(+lat).toFixed(6)},${(+lng).toFixed(6)}`;
+  const q = `[out:json][timeout:25];(${NEAR_CATS.map(c => c.q.replace('R', c.r).replace('P', P)).join('')});out center tags;`;
+  let lastErr;
+  for (const url of OVERPASS) {
+    try {
+      const j = await fetchJSON(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }, 20000);
+      if (!Array.isArray(j?.elements)) throw new Error('unexpected response format');
+      const out = {};
+      NEAR_CATS.forEach(c => out[c.k] = { n: 0, near: null });
+      j.elements.forEach(el => {
+        const tg = el.tags || {}, la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
+        if (la == null || lo == null) return;
+        const d = haversine(+lat, +lng, la, lo);
+        NEAR_CATS.forEach(c => {
+          if (!c.t(tg) || d > c.r) return;
+          const o = out[c.k]; o.n++;
+          if (!o.near || d < o.near.d) o.near = { d, name: tg['name:en'] || tg.name || tg.brand || '', zh: tg['name:en'] && tg.name !== tg['name:en'] ? tg.name : '', lat: la, lng: lo };
+        });
+      });
+      return out;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+function nearbyHTML(st) {
+  const head = `<div class="row between"><h3 style="margin:0">What's nearby</h3>${st.state === 'ok' ? '<button type="button" class="btn ghost sm" data-nearref>↻ Refresh</button>' : ''}</div>`;
+  if (st.state === 'loading') return head + `<div class="neargrid">${NEAR_CATS.map(c => `<div class="near sk"><span class="ic">${c.icon}</span><div><b>${c.label}</b><small>Loading…</small></div></div>`).join('')}</div><p class="small muted fxload"><span class="spin xs"></span> Asking OpenStreetMap what is around this home…</p>`;
+  if (st.state === 'error') return head + `<div class="note bad" style="margin-top:10px">⚠ Nearby places are unavailable right now (${esc(st.err)}). The rest of the listing works normally. <button type="button" class="btn ghost sm" data-nearref>Retry</button></div>`;
+  const d = st.data;
+  return head + `<div class="neargrid">${NEAR_CATS.map(c => { const o = d[c.k]; return `<div class="near ${o.n ? '' : 'none'}"><span class="ic">${c.icon}</span><div><b>${c.label}${o.n ? ` <span class="nn">${o.n}</span>` : ''}</b><small>${o.near ? `Nearest${o.near.name ? ': ' + esc(o.near.name) : ''} · ${dist(o.near.d)} (${walk(o.near.d)} min walk)` : `None found within ${dist(c.r)}`}</small></div></div>`; }).join('')}</div>
+    <p class="tiny muted" style="margin:10px 0 0">Source: © OpenStreetMap contributors, via the Overpass API · straight-line distance · updated ${ago(st.at)}, refreshed every 24 h. Community data may be incomplete.</p>`;
+}
+async function mountNearby(el, l, map, force = false) {
+  if (!el) return;
+  if (!l.lat || !l.lng) { el.innerHTML = '<h3>What\'s nearby</h3><p class="muted small">The landlord has not set the map location yet.</p>'; return; }
+  const key = `fjh_near_${l.id}_${(+l.lat).toFixed(5)}_${(+l.lng).toFixed(5)}`;
+  const cached = lsGet(key);
+  const draw = st => { if (!el.isConnected) return; el.innerHTML = nearbyHTML(st); $$('[data-nearref]', el).forEach(b => b.onclick = () => mountNearby(el, l, map, true)); if (st.state === 'ok') pinNearby(map, st.data); };
+  if (!force && cached && Date.now() - cached.at < NEAR_TTL) return draw({ state: 'ok', data: cached.data, at: cached.at });
+  draw({ state: 'loading' });
+  try { const data = await fetchNearby(l.lat, l.lng); lsSet(key, { data, at: Date.now() }); draw({ state: 'ok', data, at: Date.now() }); }
+  catch (e) { draw({ state: 'error', err: e.message || String(e) }); }
+}
+function pinNearby(map, d) {
+  if (!map || !window.L) return;
+  (map._nearLayer || (map._nearLayer = L.layerGroup().addTo(map))).clearLayers();
+  NEAR_CATS.forEach(c => { const o = d[c.k]?.near; if (o) L.marker([o.lat, o.lng], { icon: L.divIcon({ className: '', html: `<div class="nearpin" title="${esc(c.label)}">${c.icon}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindPopup(`<b>${esc(o.name || c.label)}</b>${o.zh ? '<br>' + esc(o.zh) : ''}<br>${c.icon} ${esc(c.label)} · ${dist(o.d)}`).addTo(map._nearLayer); });
+}
+
 function modal(html, onMount) {
   const d = $('#dlg'); d.className = ''; d.innerHTML = html; d.showModal();
   $$('[data-close]', d).forEach(b => b.onclick = () => d.close());
@@ -121,6 +256,7 @@ const routes = [];
 const route = (re, fn, guard) => routes.push({ re, fn, guard });
 function parseHash() { const h = (location.hash || '#/').slice(1).split('#')[0]; const [path, qs] = h.split('?'); return { path: path || '/', q: new URLSearchParams(qs || '') }; }
 async function render() {
+  clearTimeout(S.timer);
   S.maps.forEach(m => m.remove()); S.maps = [];
   $('#nav').classList.remove('open');
   const { path, q } = parseHash();
@@ -151,7 +287,7 @@ function lcard(l) {
   return `<a class="lcard" href="#/listing/${l.id}">${fav}
     <div class="img">${photo(l)}<div class="tl">${chip(TYPES[l.type] || l.type)}${l.english_friendly ? chip('English OK', 'brand') : ''}</div></div>
     <div class="body">
-      <div class="price">${ntd(l.price)} <small>/ month</small></div>
+      <div class="price">${ntd(l.price)} <small>/ month</small></div>${fxSpan(l.price)}
       <div class="t">${esc(l.title)}</div>
       <div class="meta"><span>📍 ${esc(l.district)}</span><span>🚶 ${walk(l.distance_m)} min to campus</span></div>
       <div class="meta">${l.utilities_included ? '<span>💡 Utilities incl.</span>' : ''}${l.landlord_verified ? '<span style="color:var(--ok)">✔ Verified landlord</span>' : ''}${l.gender_pref !== 'any' ? `<span>${l.gender_pref === 'female' ? '♀ Female only' : '♂ Male only'}</span>` : ''}</div>
@@ -280,6 +416,7 @@ route(/^\/search$/, async (m, q) => {
         <select id="sort">${[['recommended', 'Most popular'], ['newest', 'Newest'], ['price_asc', 'Price: low to high'], ['price_desc', 'Price: high to low'], ['distance', 'Closest to campus']].map(([v, t]) => `<option value="${v}" ${F.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <div class="viewtoggle"><button data-view="grid" class="${F.view === 'grid' ? 'on' : ''}">Grid</button><button data-view="map" class="${F.view === 'map' ? 'on' : ''}">Map</button></div>
       </div>
+      ${fxBar()}
       ${F.view === 'map' ? '<div id="map"></div>' : ''}
       <div class="lgrid" style="margin-top:${F.view === 'map' ? '22px' : '0'}">${data.map(lcard).join('') || `<div class="empty card" style="grid-column:1/-1"><div class="e">🔍</div><h3>No homes match these filters</h3><p>Try a higher budget or a longer walking distance.</p><a class="btn ghost" href="#/search">Clear filters</a></div>`}</div>
     </section></div></div>`;
@@ -290,6 +427,7 @@ route(/^\/search$/, async (m, q) => {
   $$('[data-view]').forEach(b => b.onclick = () => go({ view: b.dataset.view }));
   if (F.view === 'map') makeMap($('#map'), data);
   bindFavs();
+  loadFx();
 });
 
 /* ---------- Listing detail ---------- */
@@ -335,16 +473,20 @@ route(/^\/listing\/(\d+)$/, async m => {
       <h3 style="margin-top:26px">What's included</h3>
       <div class="amen">${(l.amenities || []).map(a => `<div>${esc(a)}</div>`).join('') || '<span class="muted">Not specified</span>'}${l.furnished ? '<div>Furnished</div>' : ''}</div>
       <h3 style="margin-top:26px">Location</h3><div class="map sm" id="lmap"></div>
-      <p class="small muted" style="margin-top:8px">Exact address shared by the landlord after the viewing is confirmed.</p>
+      <p class="small muted" style="margin-top:8px">Exact address shared by the landlord after the viewing is confirmed.${l.lat ? ' Icons on the map show the nearest place of each kind.' : ''}</p>
+      <div class="card nearcard" id="nearby" style="margin-top:18px"></div>
     </div>
     <aside><div class="card sticky">
-      <div class="bigprice">${ntd(l.price)} <small>/ month</small></div>
-      <div class="small muted">Deposit ${ntd(l.deposit)} · Available from ${fmtDate(l.available_from)}</div>
+      <div class="bigprice">${ntd(l.price)} <small>/ month</small></div>${fxSpan(l.price)}
+      <div class="small muted">Deposit ${ntd(l.deposit)} ${fxSpan(l.deposit).replace('class="fx"', 'class="fx inl"')} · Available from ${fmtDate(l.available_from)}</div>
+      ${fxBar()}
       <div class="landlord" style="margin:18px 0;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="avatar">${esc(initials(l.landlord_name))}</div><div><b>${esc(l.landlord_name || 'Landlord')}</b><div class="small ${l.landlord_verified ? '' : 'muted'}" style="${l.landlord_verified ? 'color:var(--ok)' : ''}">${l.landlord_verified ? '✔ Verified by housing office' : 'Landlord'}</div></div></div>
       ${side}
       <div class="tiny muted" style="margin-top:14px">👁 ${l.views} views · Listed ${fmtDate(l.created_at)}</div>
     </div></aside></div></div>`;
-  makeMap($('#lmap'), [l], { single: true, zoom: 15 });
+  const lmap = makeMap($('#lmap'), [l], { single: true, zoom: 15 });
+  mountNearby($('#nearby'), l, lmap);
+  loadFx();
   $$('[data-ph]').forEach(d => d.onclick = () => { if (!P.length) return; let i = +d.dataset.ph; const dl = modal(`<div style="position:relative"><img id="lbImg" src="${esc(P[i])}" style="width:100%;max-height:80vh;object-fit:contain;background:#000"><div class="row between" style="padding:10px"><button class="btn ghost sm" id="lbP">← Prev</button><span class="small muted" id="lbC">${i + 1} / ${P.length}</span><button class="btn ghost sm" id="lbN">Next →</button></div></div>`); dl.classList.add('lightbox'); const upd = () => { $('#lbImg').src = P[i]; $('#lbC').textContent = `${i + 1} / ${P.length}`; }; $('#lbP').onclick = () => { i = (i - 1 + P.length) % P.length; upd(); }; $('#lbN').onclick = () => { i = (i + 1) % P.length; upd(); }; });
   const vf = $('#vf');
   if (vf) vf.onsubmit = async e => {
@@ -493,7 +635,7 @@ route(/^\/student\/saved$/, async () => {
   if (error) throw error;
   const ls = data.map(d => d.listing).filter(l => l && l.status === 'approved');
   app.innerHTML = `<div class="wrap"><div class="dash">${studentSide('saved')}<section>
-    <h1 style="font-size:1.8rem">Saved homes</h1><p class="muted">Tap the heart on any listing to save it here.</p>
+    <h1 style="font-size:1.8rem">Saved homes</h1><p class="muted">Tap the heart on any listing to save it here.</p>${ls.length ? fxBar() : ''}
     <div class="lgrid">${ls.map(lcard).join('') || `<div class="card empty" style="grid-column:1/-1"><div class="e">♡</div><h3>Nothing saved yet</h3><a class="btn" href="#/search">Browse homes</a></div>`}</div></section></div></div>`;
   bindFavs();
 }, ['student']);
@@ -689,43 +831,158 @@ async function adminSide(active) {
   return `<aside class="side"><div class="who"><div class="row"><div class="avatar sm">🛡️</div><div><b class="small">Back office</b><div class="tiny muted">${esc(S.profile.full_name)}</div></div></div></div>
     ${a('dash', '#/admin', '📊 Dashboard')}${a('mod', '#/admin/moderation', '✅ Moderation queue', pl)}${a('ls', '#/admin/listings', '🏠 All listings')}${a('us', '#/admin/users', '👥 Users & roles', pu)}${a('vw', '#/admin/viewings', '📅 Viewings')}${a('log', '#/admin/activity', '🧾 Activity log')}</aside>`;
 }
-const bars = (rows, fmt = x => x) => { const mx = Math.max(1, ...rows.map(r => r[1])); return `<div class="bars">${rows.map(([k, v]) => `<div class="bar"><span class="small">${esc(k)}</span><div class="track"><div class="fill" style="width:${(v / mx) * 100}%"></div></div><b class="small">${fmt(v)}</b></div>`).join('')}</div>`; };
 function csv(name, rows) {
   const out = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob(['﻿' + out], { type: 'text/csv' })), download: name }); a.click();
 }
 
-route(/^\/admin$/, async () => {
-  const [{ data: ls }, { data: us }, { data: vs }, { data: log }] = await Promise.all([
-    sb.from('listings').select('id,status,type,district,price,views,created_at,title'),
+/* ---------- Management dashboard (admin only) ----------
+   Read-only: it only runs SELECT queries. Access is enforced twice: the route guard (admin) and
+   Row Level Security in Supabase (is_admin() on profiles, viewings, activity_log and non-approved listings). */
+const CAT = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']; // validated categorical order
+const ymd = d => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+const dayStart = s => new Date(s + 'T00:00:00');
+const pct = (a, b) => b ? Math.round(a / b * 100) : null;
+const nfmt = n => Number(n).toLocaleString('en-US');
+function chartTip() { let t = $('#ctip'); if (!t) { t = Object.assign(document.createElement('div'), { id: 'ctip', className: 'ctip', hidden: true }); document.body.append(t); } return t; }
+function bindTips(root) {
+  const t = chartTip();
+  $$('[data-tip]', root).forEach(el => {
+    el.addEventListener('mouseenter', () => { t.innerHTML = el.dataset.tip; t.hidden = false; });
+    el.addEventListener('mousemove', e => { const w = t.offsetWidth; t.style.left = Math.min(e.clientX + 14, innerWidth - w - 8) + 'px'; t.style.top = (e.clientY + 14) + 'px'; });
+    el.addEventListener('mouseleave', () => { t.hidden = true; });
+  });
+}
+const dataTable = (head, rows) => `<details class="dt"><summary>View data</summary><div class="tbwrap"><table class="tb"><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${head.length}" class="muted">No data</td></tr>`}</tbody></table></div></details>`;
+const emptyChart = msg => `<div class="empty small" style="padding:36px 10px">${esc(msg)}</div>`;
+
+/* Bar chart (horizontal, one series): rows = [[label, value, extra?]] */
+function barChart(rows, { fmt = nfmt, color = 'var(--brand)', unit = '' } = {}) {
+  if (!rows.some(r => r[1] > 0)) return emptyChart('No data in this period.');
+  const mx = Math.max(...rows.map(r => r[1]));
+  return `<div class="hbars">${rows.map(([k, v, x]) => `<div class="hb" data-tip="<b>${esc(k)}</b><br>${esc(fmt(v))}${unit}${x ? '<br>' + esc(x) : ''}"><span class="lb">${esc(k)}</span><div class="tr"><div class="fl" style="width:${v ? Math.max(2, v / mx * 100) : 0}%;background:${color}"></div></div><b>${esc(fmt(v))}</b></div>`).join('')}</div>`;
+}
+/* Donut (pie) chart: rows = [[label, value]] */
+function pieChart(rows) {
+  const tot = rows.reduce((a, r) => a + r[1], 0);
+  if (!tot) return emptyChart('No viewing requests in this period.');
+  const R = 70, r0 = 44, cx = 90, cy = 90; let a0 = -Math.PI / 2;
+  const arcs = rows.map(([k, v], i) => {
+    if (!v) return '';
+    const a1 = a0 + v / tot * Math.PI * 2, big = a1 - a0 > Math.PI ? 1 : 0, P = (a, r) => `${(cx + r * Math.cos(a)).toFixed(2)},${(cy + r * Math.sin(a)).toFixed(2)}`;
+    const d = v === tot ? `M${cx},${cy - R}A${R},${R} 0 1 1 ${cx - .01},${cy - R}L${cx - .01},${cy - r0}A${r0},${r0} 0 1 0 ${cx},${cy - r0}Z` : `M${P(a0, R)}A${R},${R} 0 ${big} 1 ${P(a1, R)}L${P(a1, r0)}A${r0},${r0} 0 ${big} 0 ${P(a0, r0)}Z`;
+    a0 = a1;
+    return `<path d="${d}" fill="${CAT[i]}" stroke="#fff" stroke-width="2" data-tip="<b>${esc(k)}</b><br>${v} request${v > 1 ? 's' : ''} · ${pct(v, tot)}%"></path>`;
+  }).join('');
+  return `<div class="pie"><svg viewBox="0 0 180 180" width="180" height="180" role="img" aria-label="Viewing requests by status">${arcs}<text x="90" y="88" text-anchor="middle" class="pv">${tot}</text><text x="90" y="106" text-anchor="middle" class="pl">requests</text></svg>
+    <ul class="legend">${rows.map(([k, v], i) => `<li><i style="background:${CAT[i]}"></i>${esc(k)}<b>${v}</b><span class="muted">${v ? pct(v, tot) + '%' : '—'}</span></li>`).join('')}</ul></div>`;
+}
+/* Line chart: buckets = [{label, from}], series = [{name, values[]}] */
+function lineChart(buckets, series) {
+  const W = 640, H = 230, L0 = 34, R0 = 16, T = 14, B = 30, iw = W - L0 - R0, ih = H - T - B;
+  const mx = Math.max(1, ...series.flatMap(s => s.values));
+  const step = mx <= 4 ? 1 : Math.ceil(mx / 4), top = step * Math.ceil(mx / step);
+  const X = i => L0 + (buckets.length < 2 ? iw / 2 : i * iw / (buckets.length - 1)), Y = v => T + ih - v / top * ih;
+  const grid = []; for (let v = 0; v <= top; v += step) grid.push(`<line x1="${L0}" x2="${W - R0}" y1="${Y(v)}" y2="${Y(v)}" class="gl"/><text x="${L0 - 6}" y="${Y(v) + 4}" text-anchor="end" class="ax">${v}</text>`);
+  const every = Math.ceil(buckets.length / 7);
+  const xl = buckets.map((b, i) => i % every === 0 || i === buckets.length - 1 ? `<text x="${X(i)}" y="${H - 8}" text-anchor="middle" class="ax">${esc(b.label)}</text>` : '').join('');
+  const lines = series.map((s, si) => `<polyline fill="none" stroke="${CAT[si]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${s.values.map((v, i) => X(i) + ',' + Y(v)).join(' ')}"/>${buckets.length <= 31 ? s.values.map((v, i) => `<circle cx="${X(i)}" cy="${Y(v)}" r="3" fill="${CAT[si]}" stroke="#fff" stroke-width="1.5"/>`).join('') : ''}`).join('');
+  const hits = buckets.map((b, i) => { const w = iw / Math.max(1, buckets.length - 1); return `<rect x="${X(i) - w / 2}" y="${T}" width="${w}" height="${ih}" fill="transparent" class="hit" data-x="${X(i)}" data-tip="<b>${esc(b.title)}</b>${series.map((s, si) => `<br><i class='sw' style='background:${CAT[si]}'></i>${esc(s.name)}: ${s.values[i]}`).join('')}"/>`; }).join('');
+  return `<div class="lc"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Activity over time">${grid.join('')}${xl}<line class="xh" x1="0" x2="0" y1="${T}" y2="${T + ih}" style="display:none"/>${lines}${hits}</svg>
+    <div class="legend row">${series.map((s, si) => `<span><i style="background:${CAT[si]}"></i>${esc(s.name)}</span>`).join('')}</div></div>`;
+}
+function bindCrosshair(root) {
+  $$('.lc svg', root).forEach(svg => { const xh = $('.xh', svg); $$('.hit', svg).forEach(h => { h.addEventListener('mouseenter', () => { xh.setAttribute('x1', h.dataset.x); xh.setAttribute('x2', h.dataset.x); xh.style.display = ''; }); h.addEventListener('mouseleave', () => xh.style.display = 'none'); }); });
+}
+
+route(/^\/admin$/, async (m, q) => {
+  const today = ymd(Date.now());
+  const preset = q.get('p') || (q.get('from') || q.get('to') ? '' : '30');
+  const [{ data: ls, error: e1 }, { data: us, error: e2 }, { data: vs, error: e3 }, { data: log }] = await Promise.all([
+    sb.from('listings').select('id,status,type,district,price,views,created_at,reviewed_at,title'),
     sb.from('profiles').select('id,role,created_at,is_active,landlord_verified'),
-    sb.from('viewings').select('id,status,created_at'),
+    sb.from('viewings').select('id,listing_id,status,created_at,updated_at'),
     sb.from('activity_log').select('*').order('created_at', { ascending: false }).limit(8)]);
+  if (e1 || e2 || e3) throw (e1 || e2 || e3);
+  const firstDay = ymd(Math.min(Date.now(), ...[...ls, ...us, ...vs].map(x => +new Date(x.created_at))));
+  let from, to = today;
+  if (preset === 'all') from = firstDay;
+  else if (preset === 'month') from = today.slice(0, 8) + '01';
+  else if (preset) from = ymd(Date.now() - (+preset - 1) * 864e5);
+  else { from = q.get('from') || firstDay; to = q.get('to') || today; }
+  const bad = !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to;
   const side = await adminSide('dash');
-  const cnt = (arr, k) => arr.reduce((o, x) => (o[x[k]] = (o[x[k]] || 0) + 1, o), {});
-  const live = ls.filter(l => l.status === 'approved');
+  const t0 = dayStart(from), t1 = new Date(dayStart(to).getTime() + 864e5);
+  const inR = x => { const t = new Date(x.created_at); return t >= t0 && t < t1; };
+  const V = bad ? [] : vs.filter(inR), NL = bad ? [] : ls.filter(inR), NU = bad ? [] : us.filter(inR);
+  const live = ls.filter(l => l.status === 'approved'), pend = ls.filter(l => l.status === 'pending').length;
+  const unver = us.filter(u => u.role === 'landlord' && !u.landlord_verified).length;
+  const vc = s => V.filter(v => v.status === s).length;
+  const accepted = vc('accepted') + vc('completed'), answered = accepted + vc('declined');
+  const accRate = pct(accepted, answered);
   const avg = live.length ? Math.round(live.reduce((a, b) => a + b.price, 0) / live.length) : 0;
-  const vst = cnt(vs, 'status'); const answered = (vst.accepted || 0) + (vst.completed || 0) + (vst.declined || 0);
-  const acc = answered ? Math.round(((vst.accepted || 0) + (vst.completed || 0)) / answered * 100) : 0;
-  const ur = cnt(us, 'role'); const pend = ls.filter(l => l.status === 'pending').length;
-  const byType = Object.entries(TYPES).map(([k, t]) => { const x = live.filter(l => l.type === k); return [t, x.length ? Math.round(x.reduce((a, b) => a + b.price, 0) / x.length) : 0]; });
+  const stale = vs.filter(v => v.status === 'pending' && Date.now() - new Date(v.created_at) > 48 * 3600e3).length;
+  // line chart buckets: per day up to 14 days, per week up to 120 days, then per month
+  const days = Math.round((t1 - t0) / 864e5), gran = days <= 14 ? 'day' : days <= 120 ? 'week' : 'month', buckets = [];
+  const dlab = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  if (!bad) {
+    if (gran === 'day') for (let d = new Date(t0); d < t1; d.setDate(d.getDate() + 1)) buckets.push({ a: new Date(d), b: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1), label: dlab(d), title: d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) });
+    else if (gran === 'week') for (let d = new Date(t0); d < t1; d.setDate(d.getDate() + 7)) { const e = new Date(Math.min(t1, new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7))); buckets.push({ a: new Date(d), b: e, label: dlab(d), title: `Week ${dlab(d)} – ${dlab(new Date(e - 864e5))}` }); }
+    else for (let d = new Date(t0.getFullYear(), t0.getMonth(), 1); d < t1; d.setMonth(d.getMonth() + 1)) buckets.push({ a: new Date(Math.max(t0, d)), b: new Date(Math.min(t1, new Date(d.getFullYear(), d.getMonth() + 1, 1))), label: d.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' }), title: d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) });
+  }
+  const inB = (x, bu) => { const t = new Date(x.created_at); return t >= bu.a && t < bu.b; };
+  const series = [['Viewing requests', V], ['New listings', NL], ['New users', NU]].map(([name, arr]) => ({ name, values: buckets.map(bu => arr.filter(x => inB(x, bu)).length) }));
+  const lid = Object.fromEntries(ls.map(l => [l.id, l]));
+  const byDistrict = DISTRICTS.map(d => [d, V.filter(v => lid[v.listing_id]?.district === d).length, `${live.filter(l => l.district === d).length} live listing(s)`]).filter(r => r[1] || !r[2].startsWith('0')).sort((a, b) => b[1] - a[1]);
+  const vStat = [['Pending', vc('pending')], ['Accepted', vc('accepted')], ['Completed', vc('completed')], ['Declined', vc('declined')], ['Cancelled', vc('cancelled')]];
+  const byType = Object.entries(TYPES).map(([k, t]) => { const x = live.filter(l => l.type === k); return [t, x.length ? Math.round(x.reduce((a, b) => a + b.price, 0) / x.length) : 0, `${x.length} live listing(s)`]; });
+  const presets = [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['month', 'This month'], ['all', 'All time']];
+  const rangeTxt = bad ? '' : `${fmtDate(t0)} – ${fmtDate(dayStart(to))} (${days} day${days > 1 ? 's' : ''})`;
+  const alerts = [
+    pend && `<a href="#/admin/moderation">🟠 <b>${pend}</b> listing${pend > 1 ? 's' : ''} waiting for review</a>`,
+    stale && `<a href="#/admin/viewings">🟠 <b>${stale}</b> viewing request${stale > 1 ? 's' : ''} unanswered for more than 48 h</a>`,
+    unver && `<a href="#/admin/users?role=landlord">🔵 <b>${unver}</b> landlord${unver > 1 ? 's' : ''} not verified yet</a>`].filter(Boolean);
+
   app.innerHTML = `<div class="wrap"><div class="dash">${side}<section>
-    <div class="row between"><div><h1 style="font-size:1.8rem">Housing office dashboard</h1><p class="muted">Live data from the platform · ${new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</p></div>${pend ? `<a class="btn accent" href="#/admin/moderation">Review ${pend} pending listing${pend > 1 ? 's' : ''} →</a>` : ''}</div>
-    <div class="grid g4" style="margin:18px 0">
-      <div class="kpi hl"><span>Live listings</span><b>${live.length}</b><small>${pend} waiting for review</small></div>
-      <div class="kpi"><span>Registered users</span><b>${us.length}</b><small>${ur.student || 0} students · ${ur.landlord || 0} landlords · ${ur.admin || 0} admin</small></div>
-      <div class="kpi"><span>Viewing requests</span><b>${vs.length}</b><small>${vst.pending || 0} waiting for landlord</small></div>
-      <div class="kpi"><span>Acceptance rate</span><b>${acc}%</b><small>of answered requests</small></div>
+    <div class="row between"><div><h1 style="font-size:1.8rem">Housing office dashboard</h1><p class="muted" style="margin:0">Read-only overview for the housing office · updated ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} · auto-refreshes every 60 s</p></div><button class="btn ghost" id="dRef">↻ Refresh</button></div>
+    <form class="dfilter card" id="dF">
+      <div class="seg">${presets.map(([k, t]) => `<button type="button" data-p="${k}" class="${preset === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+      <div class="row"><label class="small">From <input type="date" name="from" value="${esc(from)}" max="${today}"></label><label class="small">To <input type="date" name="to" value="${esc(to)}" max="${today}"></label><button class="btn sm">Apply</button></div>
+      <div class="small muted grow" style="text-align:right">${bad ? '' : 'Showing ' + rangeTxt}</div>
+    </form>
+    ${bad ? '<div class="note bad" style="margin-bottom:16px">⚠ The start date must be on or before the end date. Please fix the range.</div>' : ''}
+    ${alerts.length ? `<div class="alerts">${alerts.join('')}</div>` : ''}
+    <div class="grid g5" style="margin:16px 0">
+      <div class="kpi hl"><span>Viewing requests</span><b>${V.length}</b><small>created in this period</small></div>
+      <div class="kpi"><span>Acceptance rate</span><b>${accRate == null ? '—' : accRate + '%'}</b><small>${answered ? `${accepted} of ${answered} answered` : 'no answered requests'}</small></div>
+      <div class="kpi"><span>New listings</span><b>${NL.length}</b><small>${NL.filter(l => l.status === 'approved').length} approved · ${NL.filter(l => l.status === 'pending').length} pending</small></div>
+      <div class="kpi"><span>New users</span><b>${NU.length}</b><small>${NU.filter(u => u.role === 'student').length} students · ${NU.filter(u => u.role === 'landlord').length} landlords</small></div>
+      <div class="kpi"><span>Average rent (live)</span><b class="sm">${live.length ? ntd(avg) : '—'}</b><small>${live.length} live listings, right now</small></div>
     </div>
-    <div class="grid g2">
-      <div class="card"><h3>Listings by status</h3>${bars(['approved', 'pending', 'rejected', 'archived'].map(s => [s[0].toUpperCase() + s.slice(1), ls.filter(l => l.status === s).length]))}</div>
-      <div class="card"><h3>Viewing requests by status</h3>${bars(['pending', 'accepted', 'completed', 'declined', 'cancelled'].map(s => [s[0].toUpperCase() + s.slice(1), vst[s] || 0]))}</div>
-      <div class="card"><h3>Average rent by type <span class="small muted">(live)</span></h3>${bars(byType, ntd)}<p class="small muted" style="margin:6px 0 0">Overall average: <b>${ntd(avg)}</b> / month</p></div>
-      <div class="card"><h3>Most viewed listings</h3>${bars([...live].sort((a, b) => b.views - a.views).slice(0, 5).map(l => [l.title, l.views]))}</div>
+    <div class="card"><div class="row between"><h3 style="margin:0">Activity over time</h3><span class="small muted">per ${gran}</span></div>${bad ? emptyChart('Fix the date range to see the chart.') : lineChart(buckets, series)}
+      ${dataTable(['Period', ...series.map(s => s.name)], buckets.map((b, i) => [b.title, ...series.map(s => s.values[i])]).filter(r => r.slice(1).some(Boolean)))}</div>
+    <div class="grid g2" style="margin-top:20px">
+      <div class="card"><h3>Viewing requests by status</h3>${pieChart(vStat)}${dataTable(['Status', 'Requests', 'Share'], vStat.map(([k, v]) => [k, v, V.length ? pct(v, V.length) + '%' : '—']))}</div>
+      <div class="card"><h3>Demand by district</h3><p class="small muted" style="margin-top:-6px">Viewing requests in this period, by the listing's district</p>${barChart(byDistrict, { unit: ' requests' })}${dataTable(['District', 'Requests', 'Supply'], byDistrict)}</div>
+      <div class="card"><h3>Average rent by type <span class="small muted">(live now)</span></h3>${barChart(byType, { fmt: ntd, color: 'var(--brand-2)' })}${dataTable(['Type', 'Average rent', 'Supply'], byType.map(r => [r[0], ntd(r[1]), r[2]]))}</div>
+      <div class="card"><h3>Most viewed listings <span class="small muted">(all time)</span></h3>${barChart([...live].sort((a, b) => b.views - a.views).slice(0, 5).map(l => [l.title, l.views, ntd(l.price) + ' / month']), { color: 'var(--brand-2)', unit: ' views' })}</div>
     </div>
+    <details class="card kdef" style="margin-top:20px"><summary><b>KPI definitions</b> <span class="small muted">(how each number is calculated)</span></summary><ul class="small">
+      <li><b>Viewing requests</b> = number of viewing requests created between the start and end date. Measures student demand.</li>
+      <li><b>Acceptance rate</b> = (accepted + completed) ÷ (accepted + completed + declined) for requests created in the period. Pending and cancelled requests are not counted. Measures landlord responsiveness and listing quality.</li>
+      <li><b>New listings</b> = listings submitted in the period (any status). Measures supply growth.</li>
+      <li><b>New users</b> = accounts registered in the period, by role.</li>
+      <li><b>Average rent (live)</b> = mean monthly rent of approved listings right now (not affected by the date filter). Helps students and the office benchmark prices.</li>
+      <li><b>Alerts</b>: listings pending review; viewing requests pending for more than 48 h; landlords not yet verified.</li></ul></details>
     <div class="card" style="margin-top:20px"><div class="row between"><h3>Recent activity</h3><a class="small" href="#/admin/activity">Full log →</a></div>
-      ${log.map(a => `<div class="row" style="padding:9px 0;border-top:1px solid var(--line-2);flex-wrap:nowrap"><span class="chip gray">${esc(a.action)}</span><span class="small grow">${esc(a.actor_name || 'System')} · ${esc(a.target || '')} ${a.details ? '· <span class="muted">' + esc(a.details) + '</span>' : ''}</span><span class="tiny muted">${ago(a.created_at)}</span></div>`).join('') || '<p class="muted small">No activity yet.</p>'}</div>
+      ${(log || []).map(a => `<div class="row" style="padding:9px 0;border-top:1px solid var(--line-2);flex-wrap:nowrap"><span class="chip gray">${esc(a.action)}</span><span class="small grow">${esc(a.actor_name || 'System')} · ${esc(a.target || '')} ${a.details ? '· <span class="muted">' + esc(a.details) + '</span>' : ''}</span><span class="tiny muted">${ago(a.created_at)}</span></div>`).join('') || '<p class="muted small">No activity yet.</p>'}</div>
   </section></div></div>`;
+  const go = p => { location.hash = '#/admin?' + new URLSearchParams(p); };
+  $$('[data-p]').forEach(b => b.onclick = () => go({ p: b.dataset.p }));
+  $('#dF').onsubmit = e => { e.preventDefault(); go({ from: e.target.from.value, to: e.target.to.value }); };
+  $('#dRef').onclick = () => render();
+  bindTips(app); bindCrosshair(app);
+  S.timer = setTimeout(() => { if (parseHash().path === '/admin' && !document.hidden) { const y = scrollY; render().then(() => scrollTo(0, y)); } }, 60e3);
 }, ['admin']);
 
 route(/^\/admin\/moderation$/, async () => {
@@ -835,7 +1092,7 @@ route(/^\/about$/, async () => {
     ['Save favourite homes', N, Y, N, N], ['Request a viewing', N, Y, N, N], ['Track / cancel own requests', N, Y, N, Y],
     ['Publish & edit own listings', N, N, Y, Y], ['Accept / decline viewing requests', N, N, Y, N], ['See student contact after request', N, N, Y, Y],
     ['Approve / reject listings', N, N, N, Y], ['Verify landlords', N, N, N, Y], ['Change user roles / suspend users', N, N, N, Y],
-    ['Dashboard, statistics, CSV export', N, N, N, Y], ['Activity log', N, N, N, Y]].map(r => r.map(c => c === '' ? Y : c));
+    ['See rents in my currency & what\'s nearby', Y, Y, Y, Y], ['Dashboard (KPIs, charts, date filter), CSV export', N, N, N, Y], ['Activity log', N, N, N, Y]].map(r => r.map(c => c === '' ? Y : c));
   app.innerHTML = `<div class="wrap" style="padding-bottom:60px">
     <div class="page-head"><div class="kicker">Project overview</div><h1>How Fu Jen Housing works</h1><p>Product concept, users, requirements, roles, workflow and data design.</p></div>
     <div class="grid g2" style="margin-top:22px">
@@ -848,7 +1105,7 @@ route(/^\/about$/, async () => {
     <div class="card" style="margin-top:20px" id="roles"><h3>🔐 Roles &amp; permissions</h3><p class="small muted">Enforced in the database with Supabase Row Level Security and triggers, not only hidden in the interface.</p>
       <div class="tbwrap"><table class="tb perm"><thead><tr><th>Function</th><th>Visitor</th><th>Student</th><th>Landlord</th><th>Admin</th></tr></thead><tbody>${perm.map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>
     <div class="grid g2" style="margin-top:20px">
-      <div class="card"><h3>✅ Requirements &amp; MVP scope</h3><p><b>Must-have (built):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Search with filters (type, price, distance, district, English, utilities, gender) + map view</li><li>Listing details with gallery and map</li><li>Registration &amp; login with roles (student / landlord / admin)</li><li>Landlord listing form with photo upload and map pin</li><li>Viewing request form and status tracking</li><li>Admin moderation, user management, dashboard</li><li>Notifications and activity log</li></ul>
+      <div class="card"><h3>✅ Requirements &amp; MVP scope</h3><p><b>Must-have (built):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Search with filters (type, price, distance, district, English, utilities, gender) + map view</li><li>Listing details with gallery and map</li><li>Registration &amp; login with roles (student / landlord / admin)</li><li>Landlord listing form with photo upload and map pin</li><li>Viewing request form and status tracking</li><li>Admin moderation and user management</li><li>Management dashboard: 5 KPIs, line, pie and bar charts, start/end date filter (admin only)</li><li>Live rent conversion to the student's home currency (Frankfurter API)</li><li>"What's nearby" for each home: MRT, bus, shops, food, clinics (OpenStreetMap / Overpass API)</li><li>Notifications and activity log</li></ul>
         <p><b>Nice-to-have (next):</b></p><ul class="small" style="margin-top:0;color:var(--ink-2)"><li>Chinese / English interface toggle</li><li>Reviews of landlords after a stay</li><li>In-app chat between student and landlord</li><li>Email notifications and roommate matching</li></ul></div>
       <div class="card"><h3>🗄️ Data &amp; system design</h3><p class="small"><b>Front end:</b> static HTML/CSS/JS single-page app on Vercel (deployed from GitHub).<br><b>Back end:</b> Supabase (PostgreSQL, Auth, Storage for photos, Row Level Security).</p>
         <div class="tbwrap"><table class="tb"><thead><tr><th>Table</th><th>Main fields</th></tr></thead><tbody>
@@ -860,6 +1117,11 @@ route(/^\/about$/, async () => {
           <tr><td><code>activity_log</code></td><td class="small">actor, action, target, details, created_at</td></tr></tbody></table></div>
         <p class="small muted" style="margin-top:10px">Statuses: listing <code>pending → approved / rejected → archived</code>; viewing <code>pending → accepted / declined → completed</code> (or <code>cancelled</code>).</p></div>
     </div>
+    <div class="card" style="margin-top:20px" id="apis"><h3>🔌 External APIs</h3><p class="small muted">Both are free and keyless, called from the browser with a timeout, a loading state, an error message with Retry, and a cache.</p>
+      <div class="tbwrap"><table class="tb"><thead><tr><th>API</th><th>Where</th><th>Value for users</th><th>Refresh strategy</th></tr></thead><tbody>
+        <tr><td><b>Frankfurter</b><div class="tiny muted">exchange rates</div></td><td class="small">Find a home, listing page, Saved homes (💱 selector)</td><td class="small">International students see each NT$ rent and deposit in their own currency (USD, EUR, JPY, KRW, VND, IDR…).</td><td class="small">Cached 60 min, then re-fetched automatically; "Refresh" button; warning if rates are old.</td></tr>
+        <tr><td><b>Overpass (OpenStreetMap)</b><div class="tiny muted">places nearby</div></td><td class="small">Listing page → "What's nearby" + icons on the map</td><td class="small">Newcomers see the nearest MRT, bus stop, convenience store, supermarket, food, clinic and laundromat, with walking time.</td><td class="small">Cached 24 h per listing (places change slowly); "Refresh" button; backup server if the first fails.</td></tr>
+      </tbody></table></div></div>
     <div class="card" style="margin-top:20px"><h3>🗺️ Sitemap</h3><div class="grid g4 small">
       <div><b>Public</b><br>Home · Search (grid/map) · Listing detail · How it works · Log in · Sign up</div>
       <div><b>Student</b><br>My viewings · Saved homes · Profile</div>
@@ -881,6 +1143,7 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.profile = null;
 (async () => {
   try { await loadProfile(); await loadNotifs(); } catch (e) { console.error(e); }
   render();
+  loadFx();
   setInterval(async () => { if (S.profile) { await loadNotifs(); const open = $('#bellDd') && !$('#bellDd').hidden; if (!open) renderChrome(); } }, 20000);
 })();
 })();
