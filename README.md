@@ -35,7 +35,7 @@ Peer test accounts (student, landlord, Administrator for Xinzhuang) exist with f
 | API | Where | Value | Refresh |
 |---|---|---|---|
 | [Frankfurter](https://frankfurter.dev) `GET api.frankfurter.dev/v2/rates?base=TWD&quotes=…` | Find a home, listing page, Saved homes (💱 selector) | Rent and deposit also shown in the student's currency | Cached 60 min in localStorage, auto re-fetch, Refresh button, stale warning |
-| [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) `POST overpass-api.de/api/interpreter` | Listing page → "What's nearby" + map icons | Nearest MRT, bus stop, convenience store, supermarket, food, clinic, laundromat with walking time | Cached 24 h per listing, Refresh button, backup server (kumi.systems) |
+| [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) `POST overpass-api.de/api/interpreter` | Listing page → "What's nearby" + map icons | Nearest MRT, bus stop, convenience store, supermarket, food, clinic, laundromat with walking time | Cached 24 h per listing, Refresh button. Hedged requests to 4 public Overpass servers (first valid answer wins). If all are busy, a dated snapshot (`assets/nearby-snapshot.json`, rebuilt with `node scripts/build-nearby-snapshot.js listings.json`) is shown and labelled |
 
 Both use the same pipeline: request → `response.ok` check → `json()` → render → `catch`, with a timeout, a loading state and an error state with Retry.
 

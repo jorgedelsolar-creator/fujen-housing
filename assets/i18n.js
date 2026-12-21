@@ -41,7 +41,7 @@
     'No homes match these filters': '沒有符合條件的房屋', 'Try a higher budget or a longer walking distance.': '試試提高預算或增加步行距離。', 'Clear filters': '清除篩選',
     'e.g. balcony, MRT, Zhongzheng': '例如：陽台、捷運、中正路', 'Min': '最低', 'Max': '最高', 'Save': '收藏',
     // FX
-    'NT$ only': '只顯示新台幣', 'Show rents also in': '同時顯示租金幣別', '↻ Refresh': '↻ 重新整理', 'Retry': '重試',
+    'NT$ only': '只顯示新台幣', 'Show rents also in': '同時顯示租金幣別', '↻ Refresh': '↻ 重新整理', 'Retry': '重試', 'Retry live': '重試即時資料',
     'Live rates: Frankfurter API · estimate only, rent is paid in NT$': '即時匯率：Frankfurter API · 僅供參考，租金以新台幣支付',
     'Rents are in NT$ (New Taiwan dollars). Pick your currency to see a live estimate.': '租金以新台幣計價。選擇你的幣別即可看到即時換算。',
     'Fetching live exchange rates…': '正在取得即時匯率…', 'Updating…': '更新中…', '⚠ These rates may be out of date.': '⚠ 匯率可能已過時。',
@@ -179,6 +179,8 @@
   const R = [
     [/^(\d+) homes? found$/, '找到 $1 間房屋'], [/^See all (\d+) homes →$/, '查看全部 $1 間 →'], [/^🚶 (\d+) min to campus$/, '🚶 步行 $1 分鐘到校'], [/^📍 (\w+)$/, (m, d) => '📍 ' + (DIST[d] || d)],
     [/^📍 (.+) · (.+) from Fu Jen \(about (\d+) min walk\)$/, '📍 $1 · 距輔大 $2（步行約 $3 分鐘）'], [/^Nearest: (.*) · (.+) \((\d+) min walk\)$/, '最近：$1 · $2（步行 $3 分鐘）'], [/^Nearest · (.+)$/, '最近 · $1'],
+    [/^⚠ The live map service is busy \((.+)\), so this is a saved snapshot from (.+)\.\s*$/, '⚠ 即時地圖服務忙碌中（$1），以下為 $2 儲存的快照。'],
+    [/^Source: © OpenStreetMap contributors, via the Overpass API · straight-line distance · snapshot\. Community data may be incomplete\.$/, '資料來源：© OpenStreetMap 貢獻者（Overpass API）· 直線距離 · 快照。社群資料可能不完整。'],
     [/^None found within (.+)$/, '$1 內沒有找到'], [/^· rate of (.+) · fetched (.+), auto-updates every 60 min$/, '· 匯率日期 $1 · 取得於 $2，每 60 分鐘自動更新'], [/^Also show ([A-Z]{3})$/, '同時顯示 $1'],
     [/^Deposit (NT\$ [\d,]+)$/, '押金 $1'], [/^(Requested|Received) (.+ ago|just now)$/, (m, a, b) => (a === 'Requested' ? '申請於 ' : '收到於 ') + ago(b)], [/^(\d+ (min|h|d) ago|just now)$/, m => ago(m)],
     [/^Showing (.+) \((\d+) days?\)$/, '顯示 $1（$2 天）'], [/^(\d+) live listing\(s\)$/, '$1 間上架房源'], [/^(\d+) listing\(s\)$/, '$1 則房源'], [/^(\d+) of (\d+) answered$/, '已回覆 $2 件，其中 $1 件接受'],
