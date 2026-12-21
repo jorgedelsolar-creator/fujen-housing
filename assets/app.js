@@ -150,8 +150,14 @@ setInterval(() => loadFx(), 5 * 60e3); // checks every 5 min; only fetches when 
    Request:  POST https://overpass-api.de/api/interpreter  (body: data=<Overpass QL query around the listing's lat/lng>)
    Response: { elements: [{ type, id, lat, lon | center, tags: { name, shop, amenity, ... } }, ...] }
    Refresh:  shops and stations change slowly, so results are cached per listing for 24 hours;
-             "Refresh" forces a new request. A second public Overpass server is used if the first one fails. */
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+             "Refresh" forces a new request.
+   Resilience: public Overpass servers are often busy. The request is "hedged": the main server starts
+             first and each mirror joins a few seconds later; the first valid answer wins and the rest are
+             cancelled. If every server fails, a dated snapshot (assets/nearby-snapshot.json, built with
+             scripts/build-nearby-snapshot.js) is shown and clearly labelled, with a Retry button. */
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const NEAR_HEDGE = 4000, NEAR_TIMEOUT = 40000;
 const NEAR_TTL = 24 * 3600e3;
 const NEAR_CATS = [
   { k: 'mrt', icon: '🚇', label: 'MRT / train station', r: 1500, q: 'nwr(around:R,P)[railway=station];', t: x => x.railway === 'station' },
@@ -162,38 +168,64 @@ const NEAR_CATS = [
   { k: 'health', icon: '🏥', label: 'Clinics & pharmacies', r: 1000, q: 'nwr(around:R,P)[amenity~"^(hospital|clinic|doctors|pharmacy)$"];', t: x => /^(hospital|clinic|doctors|pharmacy)$/.test(x.amenity || '') },
   { k: 'laundry', icon: '🧺', label: 'Laundromats', r: 800, q: 'nwr(around:R,P)[shop~"^(laundry|dry_cleaning)$"];', t: x => /^(laundry|dry_cleaning)$/.test(x.shop || '') }
 ];
-async function fetchNearby(lat, lng) {
+function nearbyQuery(lat, lng) {
   const P = `${(+lat).toFixed(6)},${(+lng).toFixed(6)}`;
-  const q = `[out:json][timeout:25];(${NEAR_CATS.map(c => c.q.replace('R', c.r).replace('P', P)).join('')});out center tags;`;
-  let lastErr;
-  for (const url of OVERPASS) {
-    try {
-      const j = await fetchJSON(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }, 20000);
-      if (!Array.isArray(j?.elements)) throw new Error('unexpected response format');
-      const out = {};
-      NEAR_CATS.forEach(c => out[c.k] = { n: 0, near: null });
-      j.elements.forEach(el => {
-        const tg = el.tags || {}, la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
-        if (la == null || lo == null) return;
-        const d = haversine(+lat, +lng, la, lo);
-        NEAR_CATS.forEach(c => {
-          if (!c.t(tg) || d > c.r) return;
-          const o = out[c.k]; o.n++;
-          if (!o.near || d < o.near.d) o.near = { d, name: tg['name:en'] || tg.name || tg.brand || '', zh: tg['name:en'] && tg.name !== tg['name:en'] ? tg.name : '', lat: la, lng: lo };
-        });
-      });
-      return out;
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr;
+  return `[out:json][timeout:25];(${NEAR_CATS.map(c => c.q.replace('R', c.r).replace('P', P)).join('')});out center tags;`;
+}
+function summarizeNearby(elements, lat, lng) {
+  const out = {};
+  NEAR_CATS.forEach(c => out[c.k] = { n: 0, near: null });
+  elements.forEach(el => {
+    const tg = el.tags || {}, la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
+    if (la == null || lo == null) return;
+    const d = haversine(+lat, +lng, la, lo);
+    NEAR_CATS.forEach(c => {
+      if (!c.t(tg) || d > c.r) return;
+      const o = out[c.k]; o.n++;
+      if (!o.near || d < o.near.d) o.near = { d, name: tg['name:en'] || tg.name || tg.brand || '', zh: tg['name:en'] && tg.name !== tg['name:en'] ? tg.name : '', lat: la, lng: lo };
+    });
+  });
+  return out;
+}
+async function overpassAsk(url, q, ctl) {
+  const timer = setTimeout(() => ctl.abort(), NEAR_TIMEOUT);
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q), signal: ctl.signal });
+    if (!r.ok) throw new Error(r.status === 429 ? 'too many requests' : 'HTTP ' + r.status);
+    const txt = await r.text();
+    let j; try { j = JSON.parse(txt); } catch { throw new Error('server busy'); } // Overpass reports its own errors as an XML/HTML page
+    if (!Array.isArray(j?.elements)) throw new Error('unexpected response format');
+    if (j.remark && /error|timed out/i.test(j.remark)) throw new Error('server busy');
+    return j.elements;
+  } catch (e) { throw e.name === 'AbortError' ? new Error('the request timed out') : (/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? new Error('no connection to the service') : e); }
+  finally { clearTimeout(timer); }
+}
+async function fetchNearby(lat, lng) {
+  const q = nearbyQuery(lat, lng), ctls = OVERPASS.map(() => new AbortController()), waits = [];
+  try {
+    const elements = await Promise.any(OVERPASS.map((url, i) => new Promise((res, rej) => {
+      const go = () => overpassAsk(url, q, ctls[i]).then(res, rej);
+      i ? waits.push(setTimeout(go, i * NEAR_HEDGE)) : go();
+    })));
+    return summarizeNearby(elements, lat, lng);
+  } catch (e) {
+    throw e instanceof AggregateError ? (e.errors.find(x => x.message !== 'the request timed out') || e.errors[0]) : e;
+  } finally { waits.forEach(clearTimeout); ctls.forEach(c => c.abort()); }
+}
+let NEAR_SNAP;
+async function nearbySnapshot(l) {
+  NEAR_SNAP = NEAR_SNAP || fetch('assets/nearby-snapshot.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).catch(() => null);
+  const snap = await NEAR_SNAP, e = snap?.listings?.[l.id];
+  if (!e || Math.abs(e.lat - l.lat) > 1e-4 || Math.abs(e.lng - l.lng) > 1e-4) return null; // the home moved since the snapshot
+  return { data: summarizeNearby(e.elements, l.lat, l.lng), at: Date.parse(snap.generated_at) };
 }
 function nearbyHTML(st) {
   const head = `<div class="row between"><h3 style="margin:0">What's nearby</h3>${st.state === 'ok' ? '<button type="button" class="btn ghost sm" data-nearref>↻ Refresh</button>' : ''}</div>`;
   if (st.state === 'loading') return head + `<div class="neargrid">${NEAR_CATS.map(c => `<div class="near sk"><span class="ic">${c.icon}</span><div><b>${c.label}</b><small>Loading…</small></div></div>`).join('')}</div><p class="small muted fxload"><span class="spin xs"></span> Asking OpenStreetMap what is around this home…</p>`;
   if (st.state === 'error') return head + `<div class="note bad" style="margin-top:10px">⚠ Nearby places are unavailable right now (${esc(st.err)}). The rest of the listing works normally. <button type="button" class="btn ghost sm" data-nearref>Retry</button></div>`;
   const d = st.data;
-  return head + `<div class="neargrid">${NEAR_CATS.map(c => { const o = d[c.k]; return `<div class="near ${o.n ? '' : 'none'}"><span class="ic">${c.icon}</span><div><b>${c.label}${o.n ? ` <span class="nn">${o.n}</span>` : ''}</b><small>${o.near ? `Nearest${o.near.name ? ': ' + esc(o.near.name) : ''} · ${dist(o.near.d)} (${walk(o.near.d)} min walk)` : `None found within ${dist(c.r)}`}</small></div></div>`; }).join('')}</div>
-    <p class="tiny muted" style="margin:10px 0 0">Source: © OpenStreetMap contributors, via the Overpass API · straight-line distance · updated ${ago(st.at)}, refreshed every 24 h. Community data may be incomplete.</p>`;
+  return head + (st.snap ? `<div class="note warn" style="margin:10px 0">⚠ The live map service is busy (${esc(st.err)}), so this is a saved snapshot from ${esc(new Date(st.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }))}. <button type="button" class="btn ghost sm" data-nearref>Retry live</button></div>` : '') + `<div class="neargrid">${NEAR_CATS.map(c => { const o = d[c.k]; return `<div class="near ${o.n ? '' : 'none'}"><span class="ic">${c.icon}</span><div><b>${c.label}${o.n ? ` <span class="nn">${o.n}</span>` : ''}</b><small>${o.near ? `Nearest${o.near.name ? ': ' + esc(o.near.name) : ''} · ${dist(o.near.d)} (${walk(o.near.d)} min walk)` : `None found within ${dist(c.r)}`}</small></div></div>`; }).join('')}</div>
+    <p class="tiny muted" style="margin:10px 0 0">Source: © OpenStreetMap contributors, via the Overpass API · straight-line distance · ${st.snap ? 'snapshot' : 'updated ' + ago(st.at) + ', refreshed every 24 h'}. Community data may be incomplete.</p>`;
 }
 async function mountNearby(el, l, map, force = false) {
   if (!el) return;
@@ -204,7 +236,10 @@ async function mountNearby(el, l, map, force = false) {
   if (!force && cached && Date.now() - cached.at < NEAR_TTL) return draw({ state: 'ok', data: cached.data, at: cached.at });
   draw({ state: 'loading' });
   try { const data = await fetchNearby(l.lat, l.lng); lsSet(key, { data, at: Date.now() }); draw({ state: 'ok', data, at: Date.now() }); }
-  catch (e) { draw({ state: 'error', err: e.message || String(e) }); }
+  catch (e) {
+    const err = e.message || String(e), snap = await nearbySnapshot(l);
+    draw(snap ? { state: 'ok', snap: true, err, ...snap } : { state: 'error', err });
+  }
 }
 function pinNearby(map, d) {
   if (!map || !window.L) return;
