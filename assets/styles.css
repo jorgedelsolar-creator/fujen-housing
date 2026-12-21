@@ -363,3 +363,27 @@ details.kdef summary{cursor:pointer}details.kdef ul{margin:10px 0 0;color:var(--
 @media(max-width:620px){.dfilter .grow{text-align:left!important}.lc .ax{font-size:16px}.hbars .hb{grid-template-columns:minmax(70px,110px) 1fr 70px}}
 @media(max-width:560px){header.top .wrap{gap:8px}.logo small{display:none}.logo .mark,.logo .mark svg{width:34px;height:34px}.logo>span:last-child{font-size:1rem}.hdr-right{gap:6px}.hdr-right .btn{padding:7px 12px;font-size:13px}.usermenu .btn span:last-child{display:none}}
 @media(max-width:380px){.hdr-right a.btn.ghost{display:none}}
+
+/* ---------- Final project: passwords, roles, tables, audit, i18n ---------- */
+.pwwrap{position:relative}.pwwrap input{padding-right:86px}
+.pweye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:var(--line-2);color:var(--ink-2);font:inherit;font-size:12px;font-weight:650;border-radius:999px;padding:4px 10px;cursor:pointer}
+.pweye:hover{background:var(--brand-50);color:var(--brand)}
+.pwrules{list-style:none;padding:8px 12px;margin:10px 0 0;background:var(--line-2);border-radius:10px;font-size:12.5px;display:grid;grid-template-columns:1fr 1fr;gap:2px 12px}
+.pwrules li:before{content:"○ ";color:var(--mut)}.pwrules li.ok{color:var(--ok)}.pwrules li.ok:before{content:"✓ ";color:var(--ok)}.pwrules li.bad{color:var(--bad)}.pwrules li.bad:before{content:"✕ ";color:var(--bad)}
+@media(max-width:620px){.pwrules{grid-template-columns:1fr}}
+.hint.bad{color:var(--bad)}.hint.ok{color:var(--ok)}
+.side .scope{margin-top:8px;color:var(--ink-2)}
+.kpi .fml{display:block;margin-top:6px;font-style:normal;font-size:11px;line-height:1.35;color:var(--mut);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.kpi.hl .fml{color:#ccfbf1}
+.colpick{position:relative;display:inline-block;margin:0 0 8px}
+.colpick summary{list-style:none;cursor:pointer}.colpick summary::-webkit-details-marker{display:none}
+.colpick .dd{position:absolute;z-index:20;top:110%;left:0;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:var(--sh-lg);padding:8px 12px;min-width:180px}
+.colpick .dd label{margin:4px 0;white-space:nowrap}
+table.tb th.sortable{cursor:pointer;user-select:none}table.tb th.sortable:hover{color:var(--brand)}
+table.tb th.sortable:after{content:" ↕";opacity:.35}table.tb th[data-dir=asc]:after{content:" ↑";opacity:1;color:var(--brand)}table.tb th[data-dir=desc]:after{content:" ↓";opacity:1;color:var(--brand)}
+.diff{font-size:12px;line-height:1.45;white-space:nowrap}.diff .old{color:var(--bad);text-decoration:line-through}.diff .new{color:var(--ok);font-weight:600}
+.zhbox{background:var(--brand-50);border-radius:12px;padding:12px 14px}
+.langbtn{font-weight:800;min-width:48px}
+.appcard{margin:0 0 60px}.appcard.pending{border-color:#fde68a;background:var(--warn-50)}
+.gmaps{margin-top:10px;gap:8px}
+.dpick button{padding:5px 10px;font-size:12px}

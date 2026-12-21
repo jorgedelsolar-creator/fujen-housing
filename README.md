@@ -12,19 +12,24 @@ By Jorge Del Solar · 戴喬治 · F15382021. Not an official Fu Jen University 
 Only the publishable key is used in the browser. Never put a `sb_secret_*` key in this repo.
 
 ## Roles
-| Role | Can |
-|---|---|
-| Visitor | Browse/search approved listings, see details and map |
-| Student | + save favourites, request viewings, track/cancel them |
-| Landlord | + publish/edit/archive own listings (go to review), accept/decline/complete viewings |
-| Admin (housing office) | + moderation queue, approve/reject, verify landlords, change roles, suspend users, dashboard, CSV export, activity log |
+| Role | Data scope | Can |
+|---|---|---|
+| Visitor | Public listings | Browse/search approved listings, details, map, Google Maps link, rents in own currency |
+| Student (Role A) | Own | + save favourites, request/cancel viewings, apply for Administrator |
+| Landlord (Role B) | Own listings & their requests | + publish/edit/archive own listings (go to review), accept/decline/complete viewings |
+| Admin applicant | Own | Registered as housing office staff; **pending**, no back-office access until approved |
+| Administrator | Assigned districts | Moderate listings and viewings in their districts, verify/suspend students and landlords, dashboard, CSV export, own activity |
+| Super Admin | All | Everything + approve/reject Administrator applications, change roles, assign districts, full audit trail |
+
+All rules are enforced in Supabase (RLS policies `in_scope()`, `is_admin()`, `is_super_admin()` and triggers `protect_profile`, `listing_guard`, `viewing_guard`). Nobody can change their own role.
+Peer test accounts (student, landlord, Administrator for Xinzhuang) exist with fictional data; their passwords are only in the class slides.
 
 ## Demo accounts (password `FuJen2026!`)
 - student@fujenhousing.demo – Ana García (student)
 - student2@fujenhousing.demo – Lukas Weber (student)
 - landlord@fujenhousing.demo – Lin Mei-Hua (verified landlord)
 - landlord2@fujenhousing.demo – David Chen (landlord)
-- admin@fujenhousing.demo – Housing Office Admin
+- admin@fujenhousing.demo – Housing Office Admin (Administrator, Xinzhuang + Taishan)
 
 ## External APIs (keyless, called from the browser)
 | API | Where | Value | Refresh |
@@ -43,5 +48,11 @@ Both use the same pipeline: request → `response.ok` check → `json()` → ren
 ## Main workflow
 Landlord publishes → Admin approves → Student searches → Student requests viewing → Landlord accepts → Student sees status + contact → Landlord marks visited.
 
+## Account security
+Password rules (8+ characters, upper, lower, number) are shown live and enforced again in `register_user`. Show/Hide toggle, confirmation, duplicate-email check, Forgot password (`#/forgot` → email link → `#/reset`).
+
+## Bilingual (EN / 中文)
+Header toggle. UI text comes from `assets/i18n.js`; listing content from `title_zh` / `description_zh`, edited in the same listing form as the English fields.
+
 ## Database
-See `sql/` for the schema (tables `profiles`, `listings`, `viewings`, `favorites`, `notifications`, `activity_log`, triggers and RLS policies).
+See `sql/` for the schema and `sql/2026-12-21_roles_superadmin_i18n_audit.sql` (Super Admin, applications, district scopes, Chinese fields, audit before/after) (tables `profiles`, `listings`, `viewings`, `favorites`, `notifications`, `activity_log`, triggers and RLS policies).
